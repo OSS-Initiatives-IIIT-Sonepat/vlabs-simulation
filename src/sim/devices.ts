@@ -332,6 +332,53 @@ class DiodeDevice extends BaseDevice {
   }
 }
 
+/**
+ * Zener: the forward junction of a 1N4148, plus a reverse breakdown knee.
+ * `vz` is the voltage where reverse current is still ~0; a few tens of
+ * millivolts past that the knee is carrying tens of milliamps (1N4733A
+ * territory, Vz ≈ 5.1 V).
+ */
+class ZenerDevice extends DiodeDevice {
+  private readonly vz: number
+  /** Breakdown thermal voltage — sets how sharp the knee is. */
+  private static readonly NB = 0.02
+  /** Chosen so about 20 mA flows ~50 mV past vz. */
+  private static readonly ISB = 1.8e-3
+
+  constructor(comp: ComponentInstance, entry: CatalogEntry, nodes: number[]) {
+    super(comp, entry, nodes)
+    const vz = this.num('vz', 5.1)
+    this.vz = vz >= 1 ? vz : 5.1
+  }
+
+  private junction(vd: number): { i: number; g: number } {
+    const uf = vd / this.nVt
+    const id = this.isat * (expSafe(uf) - 1)
+    const gd = (this.isat * expSafeDeriv(uf)) / this.nVt
+    const ub = -(vd + this.vz) / ZenerDevice.NB
+    const ib = ZenerDevice.ISB * (expSafe(ub) - 1)
+    const gb = (ZenerDevice.ISB * expSafeDeriv(ub)) / ZenerDevice.NB
+    return { i: id - ib, g: gd + gb + 1e-12 }
+  }
+
+  stamp(ctx: StampContext, x: Float64Array): void {
+    const a = this.nodes[0]
+    const c = this.nodes[1]
+    const vd = pnLimit(vAt(x, a) - vAt(x, c), this.vLast, 1)
+    this.vLast = vd
+    const { i, g } = this.junction(vd)
+    ctx.addConductance(a, c, g)
+    const ieq = i - g * vd
+    ctx.addCurrent(a, -ieq)
+    ctx.addCurrent(c, ieq)
+  }
+
+  endStep(x: Float64Array): void {
+    this.v = vAt(x, this.nodes[0]) - vAt(x, this.nodes[1])
+    this.i = this.junction(this.v).i
+  }
+}
+
 export class LedDevice extends DiodeDevice {
   burned = false
   /** current (mA) captured at the moment of burnout, for the issue message */
@@ -1065,6 +1112,8 @@ export function createDevice(
       return new PhotoresistorDevice(comp, entry, nodes)
     case 'diode':
       return new DiodeDevice(comp, entry, nodes)
+    case 'zener':
+      return new ZenerDevice(comp, entry, nodes)
     case 'led':
       return new LedDevice(comp, entry, nodes)
     case 'npn':

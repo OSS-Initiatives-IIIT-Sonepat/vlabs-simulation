@@ -184,6 +184,19 @@ export const CATALOG: Record<string, CatalogEntry> = {
     visual: { shape: 'diode' },
     doc: 'Small-signal silicon diode. Conducts anode→cathode with ~0.7V drop.',
   }),
+  zener: E({
+    type: 'zener',
+    label: 'Zener diode',
+    category: 'semiconductor',
+    placement: 'leads',
+    pins: ['anode', 'cathode'],
+    params: [
+      { key: 'vz', label: 'Zener voltage', kind: 'number', default: 5.1, min: 1, max: 30, step: 0.1, unit: 'V' },
+    ],
+    sim: { kind: 'device', model: 'zener' },
+    visual: { shape: 'zener' },
+    doc: 'Zener diode. Forward-biased it behaves like a silicon diode. Reverse-biased past vz (default 5.1V, a 1N4733A) it conducts and holds the cathode-to-anode voltage near vz. Cathode toward the higher potential in a shunt regulator, with a series resistor.',
+  }),
   led: E({
     type: 'led',
     label: 'LED',

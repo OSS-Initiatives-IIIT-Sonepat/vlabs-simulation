@@ -167,6 +167,7 @@ function dispatch(
         if (pins.length >= 2) return buildPhotoresistor(comp, entry, pins, routed)
         break
       case 'diode':
+      case 'zener':
         if (pins.length >= 2) return buildDiode(comp, entry, pins, routed)
         break
       case 'led':

@@ -234,8 +234,12 @@ function toComponent(c: VlabsComponent, warnings: string[]): ComponentInstance |
     case 'diode':
       return { id: c.id, type: 'diode', holes: [h1, h2] }
     case 'zener':
-      warnings.push(`Zener ${c.id} mapped to diode (no zener model yet)`)
-      return { id: c.id, type: 'diode', holes: [h1, h2] }
+      return {
+        id: c.id,
+        type: 'zener',
+        holes: [h1, h2],
+        params: { vz: (c as { vz?: number }).vz ?? 5.1 },
+      }
     default:
       warnings.push(`Skipped unsupported type "${c.type}" (${c.id})`)
       return null

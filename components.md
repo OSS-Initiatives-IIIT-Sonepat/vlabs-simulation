@@ -59,6 +59,7 @@ The function generator is a second source: sine, square, or triangle, with frequ
 | Part | Leads | What it does |
 |---|---|---|
 | Diode (1N4148) | anode, cathode | Conducts anode to cathode with about a 0.7 V drop. |
+| Zener | anode, cathode | Same forward drop. Reverse-biased, it holds near vz (default 5.1 V). Cathode toward the higher potential, with a series resistor. |
 | LED | anode, cathode | Red, green, yellow, blue, or white. Series resistor required. Current held above 30 mA burns it out. |
 | RGB LED | R, G, B, cathode | Common cathode. Each color is its own junction. One resistor per anode. |
 | NPN (2N3904) | emitter, base, collector | Drive the base through 1 kΩ–10 kΩ. |

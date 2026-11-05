@@ -341,10 +341,10 @@ const DIODE_R = 0.28
  * pass first and show through the blend; depthWrite stays ON so the board's
  * transparent hole-collar pass can never stamp over the glass.
  */
-function diodeGlass(): THREE.MeshPhysicalMaterial {
-  return cachedMaterial('diode-glass', () =>
+function diodeGlass(cacheKey = 'diode-glass', color = 0xd2932a): THREE.MeshPhysicalMaterial {
+  return cachedMaterial(cacheKey, () =>
     new THREE.MeshPhysicalMaterial({
-      color: 0xd2932a,
+      color,
       roughness: 0.05,
       metalness: 0,
       ior: 1.5,
@@ -484,7 +484,8 @@ export function buildDiode(
     g.rotateZ(-Math.PI / 2)
     return g
   })
-  frame.add(new THREE.Mesh(bodyGeo, diodeGlass()))
+  const zener = entry.visual?.shape === 'zener'
+  frame.add(new THREE.Mesh(bodyGeo, diodeGlass(zener ? 'zener-glass' : 'diode-glass', zener ? 0xb4232a : 0xd2932a)))
 
   // cathode band at the local +X end (pin order is [anode, cathode] → +X =
   // cathode; the routed bodyDir keeps the same lead-0 → lead-1 convention).
