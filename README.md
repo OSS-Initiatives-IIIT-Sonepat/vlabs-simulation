@@ -130,6 +130,11 @@ Source: [github.com/JENW1N/ohmlet](https://github.com/JENW1N/ohmlet)
 
 VLabs Simulator is open source under the **MIT License**.
 
+```
+Copyright (c) 2026 Shubham Singh
+Copyright (c) 2026 JENW1N
+```
+
 See the [`LICENSE`](LICENSE) file for the full text.
 
 **Third-party attribution:**
