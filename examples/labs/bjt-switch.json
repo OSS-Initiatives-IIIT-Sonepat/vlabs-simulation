@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "VLabs: Transistor switch",
+  "description": "A 2N3904 low-side switch. The slide sits on +5 V, so 10 kΩ drives the base and the collector lights a red LED through 330 Ω. Slide it to ground and the LED goes out.",
+  "components": [
+    { "id": "PS1", "type": "power_supply", "params": { "voltage": 5 } },
+    { "id": "SW", "type": "slide_switch", "params": { "state": "a" }, "holes": ["c2", "c5", "c8"] },
+    { "id": "rb", "type": "resistor", "params": { "resistance": 10000 }, "holes": ["b5", "b12"] },
+    { "id": "q1", "type": "npn", "holes": ["c20", "c12", "c16"] },
+    { "id": "rc", "type": "resistor", "params": { "resistance": 330 }, "holes": ["c24", "c28"] },
+    { "id": "led", "type": "led", "params": { "color": "red" }, "holes": ["c30", "c31"] }
+  ],
+  "wires": [
+    { "id": "w1", "from": "PS1:+", "to": "top+0", "color": "red" },
+    { "id": "w2", "from": "PS1:-", "to": "top-0", "color": "black" },
+    { "id": "w3", "from": "a2", "to": "top+1", "color": "red" },
+    { "id": "w4", "from": "a8", "to": "top-1", "color": "black" },
+    { "id": "w5", "from": "a20", "to": "top-2", "color": "black" },
+    { "id": "w6", "from": "a24", "to": "top+2", "color": "red" },
+    { "id": "w7", "from": "a28", "to": "a30", "color": "yellow" },
+    { "id": "w8", "from": "a31", "to": "a16", "color": "orange" }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "VLabs: Op-amp follower",
+  "description": "LM358 voltage follower on a single 5 V rail. A 10 kΩ / 10 kΩ divider puts 2.5 V on IN1+, and OUT1 is tied back to IN1−. The output sits on 2.5 V.",
+  "components": [
+    { "id": "PS1", "type": "power_supply", "params": { "voltage": 5 } },
+    { "id": "U1", "type": "lm358", "at": "f40" },
+    { "id": "r1", "type": "resistor", "params": { "resistance": 10000 }, "holes": ["c4", "c8"] },
+    { "id": "r2", "type": "resistor", "params": { "resistance": 10000 }, "holes": ["c11", "c15"] },
+    { "id": "PR1", "type": "scope_probe", "params": { "channel": 1 }, "holes": ["i40"] }
+  ],
+  "wires": [
+    { "id": "w1", "from": "PS1:+", "to": "top+0", "color": "red" },
+    { "id": "w2", "from": "PS1:-", "to": "top-0", "color": "black" },
+    { "id": "w3", "from": "d40", "to": "top+1", "color": "red" },
+    { "id": "w4", "from": "g43", "to": "top-1", "color": "black" },
+    { "id": "w5", "from": "a4", "to": "top+2", "color": "red" },
+    { "id": "w6", "from": "a15", "to": "top-2", "color": "black" },
+    { "id": "w7", "from": "b8", "to": "b11", "color": "yellow" },
+    { "id": "w8", "from": "d11", "to": "g42", "color": "green" },
+    { "id": "w9", "from": "g40", "to": "g41", "color": "orange" }
+  ]
+}

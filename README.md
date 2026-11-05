@@ -35,13 +35,15 @@ Play, pause, and reset sit at the top left, next to the simulation clock. Parts,
 The catalog covers the usual bench:
 
 - Passives — resistor, capacitor, inductor, potentiometer, photoresistor, NTC
-- Semiconductors — 1N4148, LED, RGB LED, 2N3904, 2N3906, 2N7000
+- Semiconductors — 1N4148, zener, LED, RGB LED, 2N3904, 2N3906, 2N7000
 - Switches, a relay, a DC motor, and a servo
 - 555, LM358, 74-series gates, flip-flops, and CMOS counters
 - Arduino Nano and ESP32 boards that run a named sketch against real pins
 - A DC supply, a function generator, and a four-channel scope probe
 
 Pin names, board sizes, and the saved-circuit format are in [`components.md`](./components.md).
+
+The More sheet opens the bench labs: Ohm's law, Thevenin, Norton, Kirchhoff, the PN diode, a 5.1 V zener regulator, the RC step, series RLC, a half-wave rectifier with and without a filter capacitor, a transistor switch, a NAND gate, and an op-amp follower. `?lab=thevenin` loads one directly.
 
 ---
 

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "name": "VLabs: NAND gate",
+  "description": "One gate of a 7400. Each slide is an input: up is HIGH, down is LOW. The LED on 1Y lights unless both inputs are HIGH.",
+  "components": [
+    { "id": "PS1", "type": "power_supply", "params": { "voltage": 5 } },
+    { "id": "U1", "type": "sn7400", "at": "f20" },
+    { "id": "SWA", "type": "slide_switch", "params": { "state": "a" }, "holes": ["a2", "a5", "a8"] },
+    { "id": "SWB", "type": "slide_switch", "params": { "state": "a" }, "holes": ["a32", "a35", "a38"] },
+    { "id": "rled", "type": "resistor", "params": { "resistance": 470 }, "holes": ["h22", "h28"] },
+    { "id": "led", "type": "led", "params": { "color": "red" }, "holes": ["i28", "i29"] }
+  ],
+  "wires": [
+    { "id": "w1", "from": "PS1:+", "to": "top+0", "color": "red" },
+    { "id": "w2", "from": "PS1:-", "to": "top-0", "color": "black" },
+    { "id": "w3", "from": "d20", "to": "top+1", "color": "red" },
+    { "id": "w4", "from": "g26", "to": "top-1", "color": "black" },
+    { "id": "w5", "from": "b2", "to": "top+2", "color": "red" },
+    { "id": "w6", "from": "b8", "to": "top-2", "color": "black" },
+    { "id": "w7", "from": "d5", "to": "g20", "color": "yellow" },
+    { "id": "w8", "from": "b32", "to": "top+3", "color": "red" },
+    { "id": "w9", "from": "b38", "to": "top-3", "color": "black" },
+    { "id": "w10", "from": "d35", "to": "g21", "color": "orange" },
+    { "id": "w11", "from": "j29", "to": "top-4", "color": "black" }
+  ]
+}

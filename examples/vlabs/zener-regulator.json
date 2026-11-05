@@ -1,0 +1,18 @@
+{
+  "title": "VLabs: Zener regulator",
+  "description": "12 V through 330 Ω into a 5.1 V zener (1N4733A), cathode at the output, with 1 kΩ and 1 kΩ loads in parallel.",
+  "components": [
+    { "id": "bb", "type": "breadboard" },
+    { "id": "rs", "type": "resistor", "ohms": 330, "mountedAt": { "board": "bb", "col": 4, "row": "c" } },
+    { "id": "dz", "type": "zener", "vz": 5.1, "mountedAt": { "board": "bb", "col": 9, "row": "c" } },
+    { "id": "rl1", "type": "resistor", "ohms": 1000, "mountedAt": { "board": "bb", "col": 13, "row": "c" } },
+    { "id": "rl2", "type": "resistor", "ohms": 1000, "mountedAt": { "board": "bb", "col": 19, "row": "c" } },
+    { "id": "w_vcc_rs", "type": "wire", "color": "red", "from": { "board": "bb", "rail": "vcc_top", "col": 4 }, "to": { "component": "rs", "end": "p1" } },
+    { "id": "w_rs_dz", "type": "wire", "color": "green", "from": { "component": "rs", "end": "p2" }, "to": { "board": "bb", "col": 12, "row": "c" } },
+    { "id": "w_dz_gnd", "type": "wire", "color": "black", "from": { "board": "bb", "col": 9, "row": "c" }, "to": { "board": "bb", "rail": "gnd_top", "col": 9 } },
+    { "id": "w_dz_rl1", "type": "wire", "color": "green", "from": { "board": "bb", "col": 12, "row": "c" }, "to": { "component": "rl1", "end": "p1" } },
+    { "id": "w_rl1_gnd", "type": "wire", "color": "black", "from": { "component": "rl1", "end": "p2" }, "to": { "board": "bb", "rail": "gnd_top", "col": 16 } },
+    { "id": "w_dz_rl2", "type": "wire", "color": "green", "from": { "board": "bb", "col": 12, "row": "c" }, "to": { "board": "bb", "col": 19, "row": "c" } },
+    { "id": "w_rl2_gnd", "type": "wire", "color": "black", "from": { "component": "rl2", "end": "p2" }, "to": { "board": "bb", "rail": "gnd_top", "col": 22 } }
+  ]
+}

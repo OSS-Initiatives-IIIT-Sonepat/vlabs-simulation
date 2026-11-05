@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "VLabs: Kirchhoff and superposition",
+  "description": "9 V through 1 kΩ and 6 V through 2.2 kΩ meet at a 3.3 kΩ load to ground. The node sits near 6.67 V, and the load current is the sum of the two single-source currents.",
+  "components": [
+    { "id": "PS1", "type": "power_supply", "params": { "voltage": 9 } },
+    { "id": "PS2", "type": "power_supply", "params": { "voltage": 6 } },
+    { "id": "r1", "type": "resistor", "params": { "resistance": 1000 }, "holes": ["c5", "c8"] },
+    { "id": "r2", "type": "resistor", "params": { "resistance": 2200 }, "holes": ["c20", "c16"] },
+    { "id": "r3", "type": "resistor", "params": { "resistance": 3300 }, "holes": ["f8", "f14"] }
+  ],
+  "wires": [
+    { "id": "w1", "from": "PS1:-", "to": "top-0", "color": "black" },
+    { "id": "w2", "from": "PS2:-", "to": "top-1", "color": "black" },
+    { "id": "w3", "from": "PS1:+", "to": "a5", "color": "red" },
+    { "id": "w4", "from": "PS2:+", "to": "a20", "color": "red" },
+    { "id": "w5", "from": "d16", "to": "d8", "color": "orange" },
+    { "id": "w6", "from": "e8", "to": "g8", "color": "yellow" },
+    { "id": "w7", "from": "g14", "to": "top-2", "color": "black" }
+  ]
+}

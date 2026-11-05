@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "VLabs: Half-wave rectifier",
+  "description": "5 V peak sine at 50 Hz into a 1N4148 and a 1 kΩ load. The load sees only the positive half, about 4.3 V at the crest.",
+  "components": [
+    { "id": "FG", "type": "function_generator", "params": { "waveform": "sine", "frequency": 50, "amplitude": 5, "offset": 0 } },
+    { "id": "d1", "type": "diode", "holes": ["c8", "c11"] },
+    { "id": "rl", "type": "resistor", "params": { "resistance": 1000 }, "holes": ["c15", "c18"] },
+    { "id": "PR1", "type": "scope_probe", "params": { "channel": 1 }, "holes": ["e15"] }
+  ],
+  "wires": [
+    { "id": "w1", "from": "FG:gnd", "to": "top-0", "color": "black" },
+    { "id": "w2", "from": "FG:out", "to": "a8", "color": "red" },
+    { "id": "w3", "from": "a11", "to": "a15", "color": "yellow" },
+    { "id": "w4", "from": "a18", "to": "top-1", "color": "black" }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "VLabs: PN junction diode",
+  "description": "5 V, a 1 kΩ resistor, and a 1N4148 forward. The drop sits near 0.7 V and the resistor takes the rest. Reverse the diode and the branch current collapses.",
+  "components": [
+    { "id": "PS1", "type": "power_supply", "params": { "voltage": 5 } },
+    { "id": "r1", "type": "resistor", "params": { "resistance": 1000 }, "holes": ["c5", "c8"] },
+    { "id": "d1", "type": "diode", "holes": ["c12", "c15"] },
+    { "id": "PR1", "type": "scope_probe", "params": { "channel": 1 }, "holes": ["e12"] }
+  ],
+  "wires": [
+    { "id": "w1", "from": "PS1:+", "to": "top+0", "color": "red" },
+    { "id": "w2", "from": "PS1:-", "to": "top-0", "color": "black" },
+    { "id": "w3", "from": "a5", "to": "top+1", "color": "red" },
+    { "id": "w4", "from": "a8", "to": "a12", "color": "yellow" },
+    { "id": "w5", "from": "a15", "to": "top-1", "color": "black" }
+  ]
+}

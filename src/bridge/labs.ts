@@ -1,35 +1,76 @@
 /**
- * Curated VLabs lab JSON → simulator layouts (bundled; no fetch in Vite).
+ * Lab circuits shown in the More sheet and via ?lab=<id>.
+ * VLabs JSON is converted through the bridge. Native layouts are boards
+ * wired to the same values as those labs.
  */
 import type { CircuitLayout } from '../model/types'
-import ohmsLaw from '../../examples/vlabs/ohms-law.json'
-import { vlabsToLayout, type ConvertResult } from './vlabs-to-layout'
 import type { VlabsCircuitJson } from './vlabs-types'
+import { vlabsToLayout, type ConvertResult } from './vlabs-to-layout'
 
-export type VlabsLabId = 'ohms-law'
+import ohmsLaw from '../../examples/vlabs/ohms-law.json'
+import thevenin from '../../examples/vlabs/thevenin.json'
+import norton from '../../examples/vlabs/norton.json'
+import zenerReg from '../../examples/vlabs/zener-regulator.json'
+import kirchhoff from '../../examples/labs/kirchhoff.json'
+import diode from '../../examples/labs/diode.json'
+import rc from '../../examples/labs/rc.json'
+import rlc from '../../examples/labs/rlc.json'
+import halfWave from '../../examples/labs/half-wave.json'
+import halfWaveFilter from '../../examples/labs/half-wave-filter.json'
+import bjtSwitch from '../../examples/labs/bjt-switch.json'
+import nandGate from '../../examples/labs/nand-gate.json'
+import follower from '../../examples/labs/op-amp-follower.json'
 
-const LAB_JSON: Record<VlabsLabId, VlabsCircuitJson> = {
-  'ohms-law': ohmsLaw as VlabsCircuitJson,
+export type VlabsLabId =
+  | 'ohms-law'
+  | 'thevenin'
+  | 'norton'
+  | 'kirchhoff'
+  | 'diode'
+  | 'zener-regulator'
+  | 'rc'
+  | 'rlc'
+  | 'half-wave'
+  | 'half-wave-filter'
+  | 'bjt-switch'
+  | 'nand-gate'
+  | 'op-amp-follower'
+
+type LabEntry = {
+  title: string
+  vlabs?: { json: VlabsCircuitJson; supplyVolts: number }
+  native?: CircuitLayout
 }
 
-const LAB_TITLES: Record<VlabsLabId, string> = {
-  'ohms-law': "VLabs: Ohm's Law",
+const LABS: Record<VlabsLabId, LabEntry> = {
+  'ohms-law': { title: "VLabs: Ohm's Law", vlabs: { json: ohmsLaw as VlabsCircuitJson, supplyVolts: 5 } },
+  thevenin: { title: 'VLabs: Thevenin', vlabs: { json: thevenin as VlabsCircuitJson, supplyVolts: 9 } },
+  norton: { title: 'VLabs: Norton', vlabs: { json: norton as VlabsCircuitJson, supplyVolts: 9 } },
+  kirchhoff: { title: 'VLabs: Kirchhoff and superposition', native: kirchhoff as unknown as CircuitLayout },
+  diode: { title: 'VLabs: PN junction diode', native: diode as unknown as CircuitLayout },
+  'zener-regulator': {
+    title: 'VLabs: Zener regulator',
+    vlabs: { json: zenerReg as VlabsCircuitJson, supplyVolts: 12 },
+  },
+  rc: { title: 'VLabs: RC transient', native: rc as unknown as CircuitLayout },
+  rlc: { title: 'VLabs: Series RLC', native: rlc as unknown as CircuitLayout },
+  'half-wave': { title: 'VLabs: Half-wave rectifier', native: halfWave as unknown as CircuitLayout },
+  'half-wave-filter': { title: 'VLabs: Half-wave with capacitor filter', native: halfWaveFilter as unknown as CircuitLayout },
+  'bjt-switch': { title: 'VLabs: Transistor switch', native: bjtSwitch as unknown as CircuitLayout },
+  'nand-gate': { title: 'VLabs: NAND gate', native: nandGate as unknown as CircuitLayout },
+  'op-amp-follower': { title: 'VLabs: Op-amp follower', native: follower as unknown as CircuitLayout },
 }
 
 export function listVlabsLabs(): { id: VlabsLabId; title: string }[] {
-  return (Object.keys(LAB_JSON) as VlabsLabId[]).map((id) => ({
-    id,
-    title: LAB_TITLES[id],
-  }))
+  return (Object.keys(LABS) as VlabsLabId[]).map((id) => ({ id, title: LABS[id].title }))
 }
 
 export function loadVlabsLab(id: string): ConvertResult | null {
-  if (!(id in LAB_JSON)) return null
-  const labId = id as VlabsLabId
-  return vlabsToLayout(LAB_JSON[labId], {
-    name: LAB_TITLES[labId],
-    supplyVolts: 5,
-  })
+  if (!(id in LABS)) return null
+  const lab = LABS[id as VlabsLabId]
+  if (lab.native) return { layout: lab.native, warnings: [] }
+  const src = lab.vlabs!
+  return vlabsToLayout(src.json, { name: lab.title, supplyVolts: src.supplyVolts })
 }
 
 export function vlabsLabLayout(id: string): CircuitLayout | null {
