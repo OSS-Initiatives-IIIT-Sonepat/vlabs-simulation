@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "Arduino Nano blink",
+  "description": "Nano powered from 5 V. The blink sketch push-pulls D13, so the onboard LED flashes twice a second. Change the sketch in the part properties.",
+  "components": [
+    { "id": "PS1", "type": "power_supply", "params": { "voltage": 5 } },
+    { "id": "U1", "type": "arduino_nano", "at": "f16", "params": { "sketch": "blink" } }
+  ],
+  "wires": [
+    { "id": "w1", "from": "PS1:+", "to": "top+0", "color": "red" },
+    { "id": "w2", "from": "PS1:-", "to": "top-0", "color": "black" },
+    { "id": "w3", "from": "g29", "to": "top+2", "color": "red" },
+    { "id": "w4", "from": "g28", "to": "top-2", "color": "black" }
+  ]
+}

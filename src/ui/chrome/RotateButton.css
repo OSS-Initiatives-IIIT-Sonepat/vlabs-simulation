@@ -1,0 +1,82 @@
+/* ==========================================================================
+   RotateButton — small circular glass button, right edge in the placement-
+   hint-toast band above the dock, mirroring the UndoPill's recipe on the
+   left. Springs in/out via transform + opacity only (house spring; reduced
+   motion collapses the duration tokens in kit.css). Tier-S glass:
+   bent-light rim + slab inset shadows come from the `lg-card` class
+   (kit.css); this file layers the darker over-scene tint. NO
+   backdrop-filter: dock + capsule + sheet (+ toast) already claim the ≤4
+   concurrent-blur budget.
+   ========================================================================== */
+
+.app-rotate-pill {
+  position: fixed;
+  right: calc(var(--lg-safe-right) + 12px);
+  bottom: calc(var(--lg-safe-bottom) + 83px); /* dock bottom 12 + dock 61 + gap 10 — the hint-toast band */
+  z-index: 41; /* above the canvas, below sheets (51) and the dock (55) */
+  padding: 3px;
+  border-radius: 999px;
+  font-family: var(--lg-font);
+  background: #ffffff;
+  border: 1px solid rgba(28, 28, 28, 0.1);
+  box-shadow: 0 12px 32px -16px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.06);
+  /* spring in/out (reduced motion collapses the duration tokens in kit.css) */
+  opacity: 0;
+  transform: translateY(10px) scale(0.95);
+  transition:
+    transform var(--lg-dur-control) var(--lg-spring),
+    opacity var(--lg-dur-control) var(--lg-spring);
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+.app-rotate-pill.is-in {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+/* a sheet resting ≥ half covers this area — hide with the dock */
+body.lg-dock-covered .app-rotate-pill {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.app-rotate-btn {
+  position: relative; /* hosts the gel bloom layer (lg-specular ::after) */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px; /* 44px minimum touch target */
+  height: 44px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  color: var(--label);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  --lg-spec-size: 96px; /* gel bloom sized for the 44px round button */
+}
+.app-rotate-btn svg {
+  filter: none;
+}
+.app-rotate-btn[data-pressed='true'] {
+  background: var(--fill-2);
+}
+.app-rotate-btn:focus-visible {
+  outline: 2px solid var(--ios-blue);
+  outline-offset: -2px;
+}
+.app-rotate-btn svg {
+  display: block;
+}
+
+/* hover-capable fine pointers (desktop): the R key rotates — hide the button */
+@media (hover: hover) and (pointer: fine) {
+  .app-rotate-pill {
+    display: none;
+  }
+}
