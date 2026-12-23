@@ -157,16 +157,17 @@ export class RenderModeManager {
   /**
    * Hook up to a live renderer/scene/camera. Resolves the boot mode from the
    * persisted 'bb.renderMode' override, clamped to device capability
-   * (phone → performance, desktop → enhanced by default).
+   * (performance by default).
    */
   init(
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
+    requestFrame: () => void = () => {},
   ): void {
     if (this.ctx) this.dispose()
     this.caps = detectCaps(renderer)
-    this.ctx = { renderer, scene, camera, caps: this.caps }
+    this.ctx = { renderer, scene, camera, caps: this.caps, requestFrame }
     this.current = resolveMode(readStoredMode(safeLocalStorage()), this.caps)
     // A lost GL context while Studio's path-tracing kernel is converging
     // (Metal watchdog / memory pressure) must NOT strand the user on a dead
@@ -183,6 +184,11 @@ export class RenderModeManager {
     }
     renderer.domElement.addEventListener('webglcontextlost', this.contextLostListener)
     this.applyMode()
+    this.ready = false
+    // next task: the host fills the scene right after init()
+    setTimeout(() => {
+      if (this.ctx) void this.warmUp(this.ctx)
+    }, 0)
   }
 
   /** Switch modes; persists the user's choice. Emits 'modechange'. */
@@ -219,6 +225,26 @@ export class RenderModeManager {
         return this.renderEnhanced() // building / camera settling
       }
     }
+  }
+
+  /** False while first-use shaders compile in the background: draw nothing. */
+  ready = false
+
+  /**
+   * Compile what the boot mode needs off the main thread, then open the gate.
+   * Compiling on first draw instead froze the page for seconds.
+   */
+  private async warmUp(ctx: RenderContext): Promise<void> {
+    try {
+      const enhanced = this.current === 'performance' ? null : await this.ensureEnhanced()
+      if (this.ctx !== ctx) return
+      await (enhanced ? enhanced.compile() : ctx.renderer.compileAsync(ctx.scene, ctx.camera))
+    } catch (err) {
+      console.warn('[render-modes] shader warm-up failed; compiling on first draw', err)
+    }
+    if (this.ctx !== ctx) return
+    this.ready = true
+    ctx.requestFrame()
   }
 
   /** Camera interaction began (orbit drag, pinch, programmatic tween). */
@@ -332,6 +358,7 @@ export class RenderModeManager {
         if (this.ctx !== ctx) return null // disposed/re-inited meanwhile
         this.enhanced = new mod.EnhancedPipeline(ctx)
         if (this.current !== 'performance') this.enhanced.activate()
+        ctx.requestFrame()
         return this.enhanced
       },
       (err) => {

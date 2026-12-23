@@ -48,6 +48,8 @@ export interface SceneCallbacks {
    * absent/false keeps the classic replace semantics.
    */
   onObjectClick(id: string, additive?: boolean): void
+  /** OPTIONAL: the mouse moved onto a component or wire (null = off it) */
+  onObjectHover?(id: string | null): void
   /** click on empty space */
   onBackgroundClick(): void
   /** off-board terminal clicked, ref = "ID:PIN" (for wiring) */
@@ -192,4 +194,43 @@ export interface IBreadboardScene {
    * preference / device auto-default on its own.
    */
   setRenderMode?(mode: RenderModeId): void
+  /**
+   * OPTIONAL (additive): show the circuit without editing it. No grow
+   * paddles, no placement ring, nothing can be dragged; clicks still report.
+   */
+  setViewOnly?(on: boolean): void
+  /** OPTIONAL (additive): mark one object without moving the camera; null clears it */
+  setHighlight?(id: string | null): void
+  /**
+   * OPTIONAL (additive): pixels along each edge covered by the host's own
+   * panels. The circuit is centred and fitted in what is left.
+   */
+  setInsets?(insets: ViewInsets): void
+  /**
+   * OPTIONAL (additive): frame the home view for this layout instead of the
+   * current one, so a circuit that grows step by step never moves the camera.
+   */
+  setHomeLayout?(layout: CircuitLayout | null): void
+  /** OPTIONAL (additive): look at the bench from another side than the standard 3/4 view. */
+  setHomeView?(view: HomeView): void
+  /** OPTIONAL (additive): stand the bench on a wooden table, on plain white. Call before mount. */
+  setTable?(on: boolean): void
+  /** OPTIONAL (additive): light the bench like a product photo. Call before mount. */
+  setPhotoLook?(on: boolean): void
+}
+
+export interface HomeView {
+  /** from the bench towards the camera, any length */
+  from: { x: number; y: number; z: number }
+  /** plan depth to keep in the picture; what lies in front of it may run out */
+  maxZ?: number
+  /** above 1 comes closer than the distance that shows everything */
+  zoom?: number
+}
+
+export interface ViewInsets {
+  left: number
+  right: number
+  top: number
+  bottom: number
 }

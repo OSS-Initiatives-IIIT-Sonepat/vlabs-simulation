@@ -39,7 +39,9 @@ A lead and a wire cannot share one hole. Use another hole on the same strip.
 
 ## Power
 
-Every circuit needs one DC supply. Its `−` pin is circuit ground. The `+` pin is the positive rail. Voltage is adjustable from 0 to 15 V while the simulation runs.
+A circuit needs a source. All voltages are measured from 0 V, which is, in this order: any net with a ground clip on it, then the `−` of the DC supply, the `−` of a battery, `N` of the AC source, or `gnd` of the function generator.
+
+The DC supply goes from 0 to 30 V while the simulation runs. For a dual rail use two: join the second one's `+` to the first one's `−`.
 
 The function generator is a second source: sine, square, or triangle, with frequency, peak amplitude, and DC offset. Tie its ground to the supply ground.
 
@@ -65,6 +67,10 @@ The function generator is a second source: sine, square, or triangle, with frequ
 | NPN (2N3904) | emitter, base, collector | Drive the base through 1 kΩ–10 kΩ. |
 | PNP (2N3906) | emitter, base, collector | Complementary to the NPN. |
 | N-MOSFET (2N7000) | source, gate, drain | Turns on around 2 V gate-to-source. |
+| P-MOSFET (BS250) | source, gate, drain | Conducts when the gate is about 2.5 V below the source. |
+| Bridge rectifier | AC1, AC2, +, - | Four 1N4007 diodes in one package. |
+
+Diodes, transistors and MOSFETs have a part number setting (1N4007, BC547, IRLZ44N…). Transistors also take a custom gain or threshold.
 
 ## Switches
 
@@ -81,6 +87,10 @@ The function generator is a second source: sine, square, or triangle, with frequ
 |---|---|---|
 | DC supply | +, − | Off the board. `−` is ground. |
 | Function generator | out, gnd | Off the board. `out = offset + amplitude · wave`. |
+| Battery | +, − | Off the board. Has internal resistance, so it sags under load. |
+| AC source | L, N | Off the board. Set by RMS voltage and frequency. |
+| Transformer | P1, P2, S1, S2 | Ratio is secondary/primary voltage. AC only. The secondary floats: put a ground clip on it. |
+| Transformer, centre-tapped | P1, P2, S1, CT, S2 | Two equal halves, opposite in phase about CT. |
 | DC motor | p1, p2 | Armature resistance, back-EMF, and inertia. Swap the leads to reverse the shaft. |
 | Servo | vcc, gnd, sig | Needs about 5 V. A 50 Hz pulse of 1.0 / 1.5 / 2.0 ms sets the horn to 0° / 90° / 180°. |
 
@@ -112,6 +122,40 @@ Packages straddle the channel. Pin 1 is the anchor hole in row f. VCC and GND (o
 | CD4040 | DIP-16 | 12-bit ripple counter. Advances on the falling clock edge. |
 
 Logic outputs are push-pull. Unconnected inputs are not a valid logic level.
+
+### More 74xx
+
+Package pinouts match the datasheets. Active-low pins are named in each part's description; tie unused ones high, because an open input reads low here.
+
+| Group | Parts |
+|---|---|
+| Gates | 7402 NOR, 74266 XNOR, 7410 and 7420 NAND, 7411 AND, 7434 buffer, 74125 tri-state buffer |
+| Arithmetic | 74283 4-bit adder, 7485 4-bit comparator |
+| Selectors | 74151, 74153 and 74157 multiplexers, 74138 and 74139 decoders, 74148 priority encoder |
+| Latches and flip-flops | 74279 SR, 7475 D latch, 7476 JK, 74175 and 74273 D registers |
+| Counters | 74161, 74163 synchronous; 7490 decade, 7493 binary ripple |
+| Shift registers | 74164, 74194, 74595 |
+| Memory | 74219 16×4 RAM, 74288 32×8 PROM (contents are a parameter) |
+
+More analog ICs: LM324 (four op-amps), LM741 (dual supply), LM393 (open-collector comparator, needs a pull-up).
+
+## Meters
+
+| Part | Notes |
+|---|---|
+| Voltmeter | Across a part. 10 MΩ. |
+| Ammeter | In series. 0.01 Ω. |
+| Digital multimeter | One box, with a mode for volts, amps or ohms. Measure ohms with the power off. |
+
+DC modes show the average over 0.1 s. AC modes show the RMS of the signal without its DC part.
+
+## Adding a part
+
+1. Add the catalog entry in `src/model/catalog.ts` (74xx parts: `src/model/parts-logic.ts`): pins, parameters, description. `source` or `reference` marks a part that sets 0 V.
+2. Write its behaviour and register it under the same model name. Digital: `defineLogic` in `src/sim/chips/`. Analog: a class on `BaseDevice` with `registerDevice` in `src/sim/`.
+3. A plain DIP needs no 3D work. Anything else adds a mesh in `src/three/meshes/` and a line in `component-meshes.ts`.
+
+The board, netlist, solver and engine do not change.
 
 ## Boards with a program
 

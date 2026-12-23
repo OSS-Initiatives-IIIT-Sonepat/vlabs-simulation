@@ -9,13 +9,13 @@
 
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { MAX_BOARD_COUNT, MAX_BOARD_ROWS, STRIP_ROWS, boardConfigOf, isRotation } from '../model/types'
 import type {
   BoardConfig,
   CircuitLayout,
   ComponentInstance,
+  ComponentTelemetry,
   Hole,
   HoleRef,
   ParamValue,
@@ -39,10 +39,11 @@ import {
   parseTerminalRef,
 } from '../model/breadboard'
 import { occludedHoles } from '../model/occlusion'
-import { getEntry, type CatalogEntry } from '../model/catalog'
+import { getEntry, terminalCount, type CatalogEntry } from '../model/catalog'
 import {
   buildComponentObject,
   disposeComponentObject,
+  hasLiveVisual,
   updateComponentVisual,
   type BuiltComponent,
 } from './component-meshes'
@@ -54,7 +55,12 @@ import type {
   SceneCallbacks,
   SceneInteractionMode,
   SceneMoveTarget,
+  HomeView, ViewInsets,
 } from './scene-api'
+import { looksSame } from './internal/telemetry-diff'
+import { installFixedLook, useRealGlass } from './internal/fixed-look'
+import { makeTable, type Table } from './internal/table'
+import { PHOTO, applyPhotoLook, type PhotoLook } from './internal/photo-look'
 import { buildBoard, type BoardBuild } from './internal/board'
 import { SpawnFX, type PuffRect } from './internal/spawn-fx'
 import { HoleIndex } from './internal/hole-index'
@@ -70,6 +76,7 @@ import {
   routedComponentPose,
   routedComponentSignature,
   routedWireSignature,
+  shadeWire,
   wireColorFor,
   wireGeometry,
 } from './internal/wires'
@@ -128,6 +135,8 @@ const FINGERTIP_OFFSET_MAX_PX = 88
 const FINGERTIP_PROBE_PX = 24
 /** terminal-post snap radius for the fingertip cursor (posts are chunky) */
 const TERMINAL_SNAP_DIST_TOUCH = 1.25
+/** board columns kept in view on either side of a home layout's parts */
+const HOME_SIDE_ROOM = 5
 /** touch slop for body/wire/post picking (px): a wire tube is ~6px on screen,
  *  far under the 44px touch-target rule */
 const OBJECT_TOUCH_SLOP_PX = 22
@@ -143,15 +152,21 @@ const REFRAME_MS = 450
 /** home view direction (unit vector, target → camera): the elevated 3/4 view */
 const HOME_DIR = new THREE.Vector3(-6, 36, 40).normalize()
 /** camera basis for the home direction (used by the fit-to-content math) */
-const HOME_FWD = HOME_DIR.clone().negate()
-const HOME_RIGHT = new THREE.Vector3().crossVectors(HOME_FWD, new THREE.Vector3(0, 1, 0)).normalize()
-const HOME_UP = new THREE.Vector3().crossVectors(HOME_RIGHT, HOME_FWD).normalize()
+function homeBasis(from: { x: number; y: number; z: number }) {
+  const dir = new THREE.Vector3(from.x, from.y, from.z).normalize()
+  const fwd = dir.clone().negate()
+  const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize()
+  const up = new THREE.Vector3().crossVectors(right, fwd).normalize()
+  return { dir, fwd, right, up }
+}
 /** y-range of framable content (board slab bottom … tallest part) */
 const HOME_MIN_Y = -1.2
 const HOME_MAX_Y = 3.2
 const HOME_FIT_MARGIN = 1.05
 const MIN_HOME_DISTANCE = 20
 const WIRE_RADIUS = 0.16
+/** plastic sleeve where a wire plugs onto an instrument's post */
+const BOOT_LEN = 0.75
 const PREVIEW_RADIUS = 0.07
 const SELECT_EMISSIVE = 0x2f6bff
 const SELECT_INTENSITY = 0.55
@@ -210,8 +225,12 @@ const DRAG_TINT_INVALID = 0xff453a
 // --- rendering pipeline -------------------------
 /** ACES filmic exposure (tuned by eye against the glass UI via screenshots) */
 const EXPOSURE = 1.05
-/** RoomEnvironment IBL strength — what makes the PBR metals/glass read */
-const ENV_INTENSITY = 0.7
+/** soft sky/bench light of the fixed look (no environment map) */
+const SKY_COLOR = 0xffffff
+const BENCH_COLOR = 0xb9b4ac
+const SKY_INTENSITY = 1.95
+/** the key does more of the work there, so shadows read clearly */
+const FIXED_KEY_INTENSITY = 1.75
 /** key light: direction (target → light, normalized) + intensity — white lab */
 const KEY_DIR = new THREE.Vector3(0.5, 1.05, 0.55).normalize()
 const KEY_COLOR = 0xffffff
@@ -247,7 +266,13 @@ const EMPTY_LAYOUT: CircuitLayout = { version: 1, components: [], wires: [] }
 // Internal record types
 // ---------------------------------------------------------------------------
 
+/** Keep drawing this long after input, so springs and fades finish. */
+const AWAKE_MS = 700
+/** Redraw at least this often while idle, in case an async asset landed. */
+const HEARTBEAT_MS = 1000
 interface ComponentRecord {
+  /** telemetry last applied to the mesh; undefined forces a refresh */
+  shown?: ComponentTelemetry | null
   comp: ComponentInstance
   entry: CatalogEntry
   built: BuiltComponent
@@ -433,13 +458,12 @@ interface Mounted {
   wiresGroup: THREE.Group
   terminalsGroup: THREE.Group
   overlayGroup: THREE.Group
-  /** image-based lighting (PMREM'd RoomEnvironment) */
-  pmrem: THREE.PMREMGenerator
-  envTex: THREE.Texture
+  /** ambient light of the fixed look; off while a mode supplies an environment */
+  skyLight: THREE.HemisphereLight
   /** warm key (the one shadow caster) + dim cool fill */
   keyLight: THREE.DirectionalLight
   fillLight: THREE.DirectionalLight
-  /** shared FX clock (holograms, hover ring, paddle pulse) */
+  /** shared FX clock (holograms, hover ring) */
   clock: THREE.Clock
   /** prefers-reduced-motion, sampled at mount */
   reduced: boolean
@@ -463,6 +487,8 @@ interface Mounted {
   /** shared unit-box geometry + material for selection highlight overlays */
   selBoxGeo: THREE.BoxGeometry
   selBoxMat: THREE.MeshBasicMaterial
+  selEdgeGeo: THREE.EdgesGeometry
+  selEdgeMat: THREE.LineBasicMaterial
   /** clone source for wire end caps (baked into each wire's merged tube) */
   capGeo: THREE.SphereGeometry
   /** clone source + shared material for the exposed tinned wire tips */
@@ -586,6 +612,8 @@ function prefersReducedMotion(): boolean {
 
 /** VLabs /labs stage clear color — warm off-white lab backdrop. */
 const STAGE_COLOR = 0xf7f6f3
+/** around the table */
+const TABLE_STAGE_COLOR = 0xffffff
 
 /**
  * Cheap shadow casting for dynamic objects: opaque meshes cast into the ONE
@@ -632,7 +660,7 @@ const GROW_DIRECTIONS: readonly GridGrowDirection[] = ['right', 'left', 'up', 'd
  * kit-blue tinted, leaning back toward the elevated home camera — one per
  * edge of the 2-D grid (right/left grow modules, up/down grow board-rows).
  * Transmission stays reserved for LEDs (perf budget) — the glass read comes
- * from transparency + clearcoat + a soft emissive tint, pulsed per frame in
+ * from transparency + clearcoat + a soft emissive tint, set per frame in
  * updatePaddles (number writes only). Geometry is shared by all four plates;
  * materials are per paddle (independent hover highlights). Never cast
  * shadows.
@@ -765,6 +793,12 @@ export class BreadboardScene implements IBreadboardScene {
   private callbacks: Partial<SceneCallbacks> = {}
   private layout: CircuitLayout = EMPTY_LAYOUT
   private telemetry: SimTelemetry | null = null
+
+  // draw-on-demand state (see frameNeeded)
+  private frameDue = true
+  private awakeUntil = 0
+  private lastDraw = 0
+  private readonly drawnView = new Float64Array(8)
   private ghost: GhostSpec | null = null
   private selectedIds: string[] = []
   private preview: { from: HoleRef | string | null; to: HoleRef | null } = { from: null, to: null }
@@ -788,7 +822,7 @@ export class BreadboardScene implements IBreadboardScene {
   /** saved emissive of highlighted per-instance wire materials (scene-owned) */
   private savedEmissive = new Map<THREE.MeshStandardMaterial, { color: number; intensity: number }>()
   /** translucent overlay boxes around selected components */
-  private selectionBoxes: THREE.Mesh[] = []
+  private selectionBoxes: THREE.Object3D[] = []
   /** holographic placement ghost (actual part mesh + pin markers) */
   private ghostFx: {
     holo: THREE.Object3D | null
@@ -889,6 +923,19 @@ export class BreadboardScene implements IBreadboardScene {
   /** previous empty-space tap, for double-tap re-frame detection */
   private lastBgTap: { x: number; y: number; t: number } | null = null
   /** app interaction mode, if the host reports it (else inferred from ghost/preview) */
+  /** the host only shows circuits (setViewOnly) */
+  private viewOnly = false
+  private highlightId: string | null = null
+  private homeLayout: CircuitLayout | null = null
+  private home = homeBasis(HOME_DIR)
+  private homeMaxZ = Infinity
+  private homeZoom = 1
+  private withTable = false
+  private table: Table | null = null
+  private photo = false
+  private photoLook: PhotoLook | null = null
+  private lastHoverObject: string | null = null
+  private insets: ViewInsets = { left: 0, right: 0, top: 0, bottom: 0 }
   private explicitMode: SceneInteractionMode | null = null
   /** camera re-frame tween (rAF-interpolated, spring-eased) */
   private camTween: {
@@ -924,12 +971,12 @@ export class BreadboardScene implements IBreadboardScene {
     const h = Math.max(1, container.clientHeight)
     renderer.setSize(w, h)
     // product-render pipeline: sRGB out, ACES filmic tone mapping, ONE soft
-    // shadow map (PCFSoft, 2048) — no postprocessing, pixelRatio stays ≤ 2
+    // shadow map (PCF, 2048) — no postprocessing, pixelRatio stays ≤ 2
     renderer.outputColorSpace = THREE.SRGBColorSpace
     renderer.toneMapping = THREE.ACESFilmicToneMapping
     renderer.toneMappingExposure = EXPOSURE
     renderer.shadowMap.enabled = true
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    renderer.shadowMap.type = THREE.PCFShadowMap // "Soft" is gone in r182+; asking for it recompiles every shader
     // The shadow map depends only on geometry + the key light — never the
     // orbiting camera — and the scene is static between layout edits. Render
     // it on demand (syncLayout / refitShadows set shadowMap.needsUpdate)
@@ -946,16 +993,10 @@ export class BreadboardScene implements IBreadboardScene {
     container.appendChild(renderer.domElement)
 
     const scene = new THREE.Scene()
-    scene.background = new THREE.Color(STAGE_COLOR)
+    scene.background = new THREE.Color(this.withTable ? TABLE_STAGE_COLOR : STAGE_COLOR)
 
-    // image-based lighting: PMREM'd RoomEnvironment makes the PBR materials
-    // (brushed metal, molded epoxy, LED glass) actually read as materials
-    const pmrem = new THREE.PMREMGenerator(renderer)
-    const room = new RoomEnvironment()
-    const envTex = pmrem.fromScene(room, 0.04).texture
-    room.dispose()
-    scene.environment = envTex
-    scene.environmentIntensity = ENV_INTENSITY
+    installFixedLook()
+    useRealGlass(false, scene)
 
     const boardConfig = boardConfigOf(this.layout)
     const ext = boardExtents(boardConfig)
@@ -987,7 +1028,7 @@ export class BreadboardScene implements IBreadboardScene {
     // (contract in render-modes/manager.ts). Boots from the persisted
     // 'bb.renderMode' / device default; a host preference set before mount
     // (store boot value) is applied on top.
-    this.modes.init(renderer, scene, camera)
+    this.modes.init(renderer, scene, camera, () => this.wake())
     if (this.renderModePref) this.modes.setMode(this.renderModePref)
     // camera interaction → Studio yields to the Enhanced raster while moving
     // (booleans guard the depth counter against unbalanced start/end events)
@@ -1013,9 +1054,10 @@ export class BreadboardScene implements IBreadboardScene {
       this.callbacks.onRenderProgress?.(p)
     })
 
-    // lighting: the IBL carries the ambience; one warm shadow-casting key
-    // (camera fitted to the board in refitShadows) + a dim cool fill.
-    // No hemisphere light — it would wash the IBL flat.
+    // lighting: a soft sky light carries the ambience (syncLook turns it off
+    // when a mode brings its own environment); one shadow-casting key (camera
+    // fitted to the board in refitShadows) + a dim fill.
+    const skyLight = new THREE.HemisphereLight(SKY_COLOR, BENCH_COLOR, SKY_INTENSITY)
     const keyLight = new THREE.DirectionalLight(KEY_COLOR, KEY_INTENSITY)
     keyLight.castShadow = true
     keyLight.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE)
@@ -1023,7 +1065,12 @@ export class BreadboardScene implements IBreadboardScene {
     keyLight.shadow.normalBias = 0.02
     const fillLight = new THREE.DirectionalLight(FILL_COLOR, FILL_INTENSITY)
     fillLight.position.set(-35, 40, -30)
-    scene.add(keyLight, keyLight.target, fillLight)
+    scene.add(skyLight, keyLight, keyLight.target, fillLight)
+    if (this.withTable) {
+      this.table = makeTable(renderer.capabilities.getMaxAnisotropy())
+      scene.add(this.table.object)
+    }
+    if (this.photo) this.photoLook = applyPhotoLook(renderer, scene, keyLight, fillLight, !this.withTable)
 
     this.holeIndex.rebuild(boardConfig)
     const board = buildBoard(renderer.capabilities.getMaxAnisotropy(), boardConfig)
@@ -1137,6 +1184,8 @@ export class BreadboardScene implements IBreadboardScene {
       opacity: 0.3,
       depthWrite: false,
     })
+    const selEdgeGeo = new THREE.EdgesGeometry(selBoxGeo)
+    const selEdgeMat = new THREE.LineBasicMaterial({ color: SELECT_EMISSIVE, depthTest: false, transparent: true })
 
     // shared resources for wires and terminal-post hit proxies. The tip pin
     // is the ~5mm stripped tinned end every real jumper shows at a hole
@@ -1310,6 +1359,7 @@ export class BreadboardScene implements IBreadboardScene {
         this.lastHoverHole = null
         this.callbacks.onHoleHover?.(null)
       }
+      this.reportObjectHover(null)
       const mm = this.m
       if (mm) {
         mm.hoverRing.hide(mm.clock.getElapsedTime())
@@ -1337,6 +1387,9 @@ export class BreadboardScene implements IBreadboardScene {
     dom.addEventListener('touchmove', preventDefault, { passive: false })
     dom.addEventListener('contextmenu', preventDefault)
     dom.addEventListener('wheel', onWheel, { passive: true })
+    const onAnyInput = () => this.wake()
+    const inputs = ['pointermove', 'pointerdown', 'pointerup', 'pointercancel', 'pointerleave', 'wheel'] as const
+    for (const type of inputs) dom.addEventListener(type, onAnyInput, { passive: true })
     // pause the render loop entirely while the tab is hidden (perf budget)
     const onVisibility = () => {
       if (document.hidden) stopLoop()
@@ -1376,8 +1429,7 @@ export class BreadboardScene implements IBreadboardScene {
       wiresGroup,
       terminalsGroup,
       overlayGroup,
-      pmrem,
-      envTex,
+      skyLight,
       keyLight,
       fillLight,
       clock,
@@ -1396,6 +1448,8 @@ export class BreadboardScene implements IBreadboardScene {
       homeTarget: controls.target.clone(),
       selBoxGeo,
       selBoxMat,
+      selEdgeGeo,
+      selEdgeMat,
       capGeo,
       tipGeo,
       tipMat,
@@ -1412,6 +1466,7 @@ export class BreadboardScene implements IBreadboardScene {
     }
     this.m = m
 
+    this.applyInsets(m)
     // aspect-fit home framing (replaces the provisional position above): a
     // portrait phone must see the whole board, not a landscape-tuned crop
     this.computeHomeFraming(m)
@@ -1425,7 +1480,7 @@ export class BreadboardScene implements IBreadboardScene {
     this.syncGhost()
     this.syncWirePreview()
     this.applySelection()
-    this.applyTelemetryAll()
+    this.applyTelemetryAll(true)
     this.updateTouchGestures()
 
     // PERF (perf/hotspots.md, A5): pre-warm the first-use FX shader programs.
@@ -1503,6 +1558,12 @@ export class BreadboardScene implements IBreadboardScene {
       // inside render(); a path-traced frame additionally gets the raster
       // overlays (holograms, hover FX, selection) composited on top so every
       // interactive affordance stays live over the converging/held still.
+      if (!this.modes.ready) return
+      const now = performance.now()
+      if (!this.frameNeeded(m, now)) return
+      this.syncLook(m)
+      this.frameDue = false
+      this.lastDraw = now
       if (!this.modes.render(dt)) {
         m.renderer.render(m.scene, m.camera)
       } else if (this.modes.pathTracedFrame) {
@@ -1567,6 +1628,8 @@ export class BreadboardScene implements IBreadboardScene {
     m.fingertipCrossMat.dispose()
     m.selBoxGeo.dispose()
     m.selBoxMat.dispose()
+    m.selEdgeGeo.dispose()
+    m.selEdgeMat.dispose()
     m.capGeo.dispose()
     m.tipGeo.dispose()
     m.tipMat.dispose()
@@ -1574,11 +1637,13 @@ export class BreadboardScene implements IBreadboardScene {
     m.postMat.dispose()
     m.keyLight.shadow.dispose()
     m.scene.environment = null
-    m.envTex.dispose()
-    m.pmrem.dispose()
     m.board.dispose()
 
     m.scene.clear()
+    this.table?.dispose()
+    this.table = null
+    this.photoLook?.dispose()
+    this.photoLook = null
     m.renderer.dispose()
     m.renderer.domElement.remove()
     m.container.style.cursor = ''
@@ -1618,6 +1683,7 @@ export class BreadboardScene implements IBreadboardScene {
 
   setLayout(layout: CircuitLayout): void {
     this.layout = layout
+    this.wake()
     if (this.m) this.syncLayout()
   }
 
@@ -1627,15 +1693,15 @@ export class BreadboardScene implements IBreadboardScene {
     // PERF: the engine emits a FRESH telemetry object per push, so an
     // identical reference carries nothing new — skip the O(components)
     // visual pass (a paused sim re-pushing the same snapshot costs zero)
-    if (changed && this.m) this.applyTelemetryAll()
     // Studio: LED emissive / display segments are material-only changes —
     // request a (throttled) refresh so a held still shows live LED state.
-    // No-op in Performance/Enhanced (they redraw every frame anyway).
-    if (changed) this.materialsRefreshPending = true
+    // No-op in Performance/Enhanced.
+    if (changed && this.m && this.applyTelemetryAll()) this.materialsRefreshPending = true
   }
 
   setGhost(ghost: GhostSpec | null): void {
     this.ghost = ghost
+    this.wake()
     this.updateTouchGestures() // ghost ⇒ place mode may be inferred
     if (this.m) this.syncGhost()
   }
@@ -1643,7 +1709,12 @@ export class BreadboardScene implements IBreadboardScene {
   setSelection(ids: string[]): void {
     const prev = this.selectedIds.length === 1 ? this.selectedIds[0] : null
     this.selectedIds = ids.slice()
-    if (this.m) this.applySelection()
+    this.wake()
+    if (this.m) {
+      this.applySelection()
+      // the highlight borrows emissive colours that LEDs also write
+      for (const rec of this.components.values()) rec.shown = undefined
+    }
     if (ids.length === 1 && ids[0] !== prev) this.frameComponent(ids[0])
     else if (ids.length !== 1 && this.focusActive && this.m) {
       this.focusActive = false
@@ -1653,8 +1724,82 @@ export class BreadboardScene implements IBreadboardScene {
 
   setWirePreview(from: HoleRef | string | null, to: HoleRef | null): void {
     this.preview = { from, to }
+    this.wake()
     this.updateTouchGestures() // active preview ⇒ wire mode may be inferred
     if (this.m) this.syncWirePreview()
+  }
+
+  setViewOnly(on: boolean): void {
+    this.viewOnly = on
+    this.wake()
+    if (this.m) this.syncLayout()
+  }
+
+  setHighlight(id: string | null): void {
+    if (id === this.highlightId) return
+    this.highlightId = id
+    this.wake()
+    if (this.m) this.applySelection()
+  }
+
+  setInsets(insets: ViewInsets): void {
+    this.insets = { ...insets }
+    const m = this.m
+    if (!m) return
+    const wasHome = this.cameraAtHome(m)
+    this.applyInsets(m)
+    this.computeHomeFraming(m)
+    if (wasHome) this.flyCamera(m, m.homePos, m.homeTarget)
+    this.wake()
+  }
+
+  setHomeLayout(layout: CircuitLayout | null): void {
+    this.homeLayout = layout
+    const m = this.m
+    if (!m) return
+    const wasHome = this.cameraAtHome(m)
+    if (this.computeHomeFraming(m) && wasHome) this.flyCamera(m, m.homePos, m.homeTarget)
+    this.wake()
+  }
+
+  setTable(on: boolean): void {
+    this.withTable = on
+  }
+
+  setPhotoLook(on: boolean): void {
+    this.photo = on
+  }
+
+  setHomeView(view: HomeView): void {
+    this.home = homeBasis(view.from)
+    this.homeMaxZ = view.maxZ ?? Infinity
+    this.homeZoom = view.zoom ?? 1
+    const m = this.m
+    if (!m) return
+    const wasHome = this.cameraAtHome(m)
+    if (this.computeHomeFraming(m) && wasHome) this.flyCamera(m, m.homePos, m.homeTarget)
+    this.wake()
+  }
+
+  /** Slide the picture so its centre sits in the middle of the uncovered area. */
+  private applyInsets(m: Mounted): void {
+    const { left, right, top, bottom } = this.insets
+    const w = Math.max(1, m.container.clientWidth)
+    const h = Math.max(1, m.container.clientHeight)
+    if (left === right && top === bottom) m.camera.clearViewOffset()
+    else m.camera.setViewOffset(w, h, (right - left) / 2, (bottom - top) / 2, w, h)
+  }
+
+  /** Half-angle tangents of the uncovered part of the view. */
+  private lens(m: Mounted): { tanV: number; tanH: number } {
+    const { left, right, top, bottom } = this.insets
+    const w = Math.max(1, m.container.clientWidth)
+    const h = Math.max(1, m.container.clientHeight)
+    const tan = Math.tan(THREE.MathUtils.degToRad(m.camera.fov / 2))
+    return {
+      tanV: tan * Math.max(1 - (top + bottom) / h, 0.2),
+      tanH: tan * Math.max(m.camera.aspect, 0.01) * Math.max(1 - (left + right) / w, 0.2),
+    }
   }
 
   /**
@@ -1665,6 +1810,7 @@ export class BreadboardScene implements IBreadboardScene {
    */
   setInteractionMode(mode: SceneInteractionMode): void {
     this.explicitMode = mode
+    this.wake()
     this.updateTouchGestures()
   }
 
@@ -1689,6 +1835,7 @@ export class BreadboardScene implements IBreadboardScene {
   setRenderMode(mode: RenderModeId): void {
     this.renderModePref = mode
     if (this.m) this.modes.setMode(mode)
+    this.wake()
   }
 
   // ----------------------------------------------------------- layout diff
@@ -1779,7 +1926,7 @@ export class BreadboardScene implements IBreadboardScene {
     }
 
     this.applySelection()
-    this.applyTelemetryAll()
+    this.applyTelemetryAll(true)
 
     // casters changed → re-render the on-demand shadow map once next frame
     m.renderer.shadowMap.needsUpdate = true
@@ -2008,7 +2155,7 @@ export class BreadboardScene implements IBreadboardScene {
     const posts: THREE.Mesh[] = []
 
     if (entry.placement === 'offboard') {
-      for (let i = 0; i < entry.pins.length; i++) {
+      for (let i = 0; i < terminalCount(comp); i++) {
         const pin = entry.pins[i]
         // explicit bench position (movable instruments) overrides the shelf
         const p = offboardTerminalPosition(slot, i, comp.pos)
@@ -2082,10 +2229,9 @@ export class BreadboardScene implements IBreadboardScene {
     // disposes it with the wire — shared cached materials would break both.
     const material = new THREE.MeshPhysicalMaterial({
       color: wireColorFor(wire),
-      roughness: 0.4,
+      vertexColors: true, // shadeWire
+      roughness: 0.46,
       metalness: 0.0,
-      clearcoat: 0.15,
-      clearcoatRoughness: 0.35,
     })
     // PERF (perf/hotspots.md B1): one wire = ONE insulation draw. The two end
     // caps share the tube's material and never move relative to it, so they
@@ -2102,11 +2248,12 @@ export class BreadboardScene implements IBreadboardScene {
       // WIRE_TIP_LEN up and a bare tinned pin runs down into the socket;
       // terminal-post ends keep the classic insulated cap at the post top
       const stripped = p.y === 0
-      const cap = m.capGeo.clone()
-      const s = WIRE_RADIUS * 1.15
-      cap.scale(s, s, s)
-      cap.translate(p.x, stripped ? WIRE_TIP_LEN : p.y, p.z)
-      insulationParts.push(cap)
+      // insulation cut square above a hole; a moulded boot on a post
+      const end = stripped
+        ? new THREE.CylinderGeometry(WIRE_RADIUS, WIRE_RADIUS, 0.04, 12)
+        : new THREE.CylinderGeometry(WIRE_RADIUS * 1.15, WIRE_RADIUS * 1.9, BOOT_LEN, 14)
+      end.translate(p.x, stripped ? WIRE_TIP_LEN : p.y + BOOT_LEN / 2 - 0.05, p.z)
+      insulationParts.push(end)
       if (stripped) {
         const pin = m.tipGeo.clone()
         pin.translate(p.x, (WIRE_TIP_LEN - WIRE_TIP_SINK) / 2, p.z)
@@ -2119,13 +2266,16 @@ export class BreadboardScene implements IBreadboardScene {
     if (mergedTube) {
       for (const g of insulationParts) g.dispose() // copied into the merge
       geo = mergedTube
+      shadeWire(geo)
       const tube = new THREE.Mesh(geo, material)
-      tube.castShadow = true // cast only — wires never receive
+      tube.castShadow = true
+      tube.receiveShadow = true // from the wires that cross above
       group.add(tube)
     } else {
       // defensive fallback (tube/sphere attribute sets always match, so this
       // is unreachable in practice): legacy per-piece meshes, shared cap geo
       geo = tubeGeo
+      material.vertexColors = false
       for (let i = 1; i < insulationParts.length; i++) insulationParts[i].dispose()
       const tube = new THREE.Mesh(tubeGeo, material)
       tube.castShadow = true
@@ -2187,16 +2337,22 @@ export class BreadboardScene implements IBreadboardScene {
     const rec = this.components.get(term.componentId)
     if (!rec || rec.entry.placement !== 'offboard') return null
     const pinIdx = rec.entry.pins.indexOf(term.pin)
-    if (pinIdx < 0) return null
-    return rec.attach[pinIdx].clone()
+    return rec.attach[pinIdx]?.clone() ?? null
   }
 
   // -------------------------------------------------------------- telemetry
 
-  private applyTelemetryAll(): void {
+  /** Refresh every part whose visible state changed; true when any did. */
+  private applyTelemetryAll(force = false): boolean {
     const t = this.telemetry
+    let any = false
     for (const [id, rec] of this.components) {
-      updateComponentVisual(rec.built, rec.comp, rec.entry, t ? (t.components[id] ?? null) : null)
+      const next = t ? (t.components[id] ?? null) : null
+      if (!force && rec.shown !== undefined && looksSame(rec.shown, next)) continue
+      rec.shown = next
+      if (!hasLiveVisual(rec.built)) continue // e.g. a plain DIP never changes
+      any = true
+      updateComponentVisual(rec.built, rec.comp, rec.entry, next)
       // transforms are frozen (B2) and updaters may pose children (button
       // caps, switch levers, pot knobs) — recompose the subtree after each
       // applied update. This runs only on telemetry/layout CHANGES (exactly
@@ -2204,6 +2360,62 @@ export class BreadboardScene implements IBreadboardScene {
       // camera motion.
       rec.built.object.traverse(refreshMatrixOf)
     }
+    if (any) this.frameDue = true
+    return any
+  }
+
+  // -------------------------------------------------------- draw on demand
+
+  /** Something changed: draw, and keep drawing until motion has settled. */
+  private wake(ms = AWAKE_MS): void {
+    this.frameDue = true
+    this.awakeUntil = Math.max(this.awakeUntil, performance.now() + ms)
+  }
+
+  /** True when the camera moved since the last drawn frame. */
+  private viewMoved(m: Mounted): boolean {
+    const { position: p, quaternion: q, zoom } = m.camera
+    const v = this.drawnView
+    const now = [p.x, p.y, p.z, q.x, q.y, q.z, q.w, zoom]
+    // sub-pixel drift (the long tail of orbit damping) is not worth a frame;
+    // comparing with the DRAWN view means it cannot add up unnoticed
+    if (now.every((value, i) => Math.abs(value - v[i]) < (i < 3 ? 2e-3 : 5e-5))) return false
+    v.set(now)
+    return true
+  }
+
+  /** Does the picture differ from what is already on the canvas? */
+  private frameNeeded(m: Mounted, now: number): boolean {
+    const moved = this.viewMoved(m)
+    return (
+      moved ||
+      this.frameDue ||
+      now < this.awakeUntil ||
+      now - this.lastDraw > HEARTBEAT_MS ||
+      m.renderer.shadowMap.needsUpdate ||
+      m.spawnFx.live ||
+      this.camTween !== null ||
+      this.spawnTween !== null ||
+      this.removalTween !== null ||
+      this.fadeTween !== null ||
+      this.ghostFx !== null ||
+      this.moveDrag !== null ||
+      this.instDrag !== null ||
+      this.marquee !== null ||
+      this.modes.mode === 'studio' // converges over many frames
+    )
+  }
+
+  /**
+   * Without an environment map the scene wears the fixed look (see
+   * internal/fixed-look.ts): soft sky light instead of reflections, and
+   * plain glass. Runs whenever a render mode swaps the environment.
+   */
+  private syncLook(m: Mounted): void {
+    const fixed = m.scene.environment === null
+    m.skyLight.visible = fixed
+    m.keyLight.intensity = fixed ? FIXED_KEY_INTENSITY : this.photo ? PHOTO.keyIntensity : KEY_INTENSITY
+    useRealGlass(!fixed && !this.photo, m.scene) // real glass draws the scene twice
   }
 
   // ------------------------------------------------------------------ ghost
@@ -2404,7 +2616,9 @@ export class BreadboardScene implements IBreadboardScene {
     this.clearSelectionHighlights()
     const m = this.m
     if (!m) return
-    for (const id of this.selectedIds) {
+    const marked = new Set(this.selectedIds)
+    if (this.highlightId !== null) marked.add(this.highlightId)
+    for (const id of marked) {
       const compRec = this.components.get(id)
       if (compRec) {
         this.addSelectionBox(m, compRec.built.object)
@@ -2433,7 +2647,10 @@ export class BreadboardScene implements IBreadboardScene {
     if (box.isEmpty()) return
     const size = box.getSize(new THREE.Vector3())
     const center = box.getCenter(new THREE.Vector3())
-    const mesh = new THREE.Mesh(m.selBoxGeo, m.selBoxMat)
+    // a viewer has to read the screen it points at, so there the box is a frame
+    const mesh = this.viewOnly
+      ? new THREE.LineSegments(m.selEdgeGeo, m.selEdgeMat)
+      : new THREE.Mesh(m.selBoxGeo, m.selBoxMat)
     mesh.position.copy(center)
     mesh.scale.set(size.x + SELECT_BOX_PAD, size.y + SELECT_BOX_PAD, size.z + SELECT_BOX_PAD)
     mesh.renderOrder = 2
@@ -2677,8 +2894,8 @@ export class BreadboardScene implements IBreadboardScene {
           const p = holePosition(h)
           // occluded hole (covered by a component body): NO hover ring — the
           // coordinate chip alone shows the ref in red with a lock glyph
-          const blocked = this.occluded.has(holeRef)
-          if (blocked) {
+          const blocked = !this.viewOnly && this.occluded.has(holeRef)
+          if (blocked || this.viewOnly) {
             m.hoverRing.hide(t)
           } else {
             // glow ring + coordinate chip follow the hovered hole (pooled —
@@ -2715,6 +2932,13 @@ export class BreadboardScene implements IBreadboardScene {
     this.hitBuf.length = 0
     const hits = this.raycaster.intersectObjects(m.hoverPickRoots, true, this.hitBuf)
     m.container.style.cursor = hits.length > 0 ? 'pointer' : ''
+    this.reportObjectHover(hits.length > 0 ? this.pickObjectIdAtPointer() : null)
+  }
+
+  private reportObjectHover(id: string | null): void {
+    if (id === this.lastHoverObject) return
+    this.lastHoverObject = id
+    this.callbacks.onObjectHover?.(id)
   }
 
   /**
@@ -2846,7 +3070,7 @@ export class BreadboardScene implements IBreadboardScene {
   private maybeBeginEditDrag(e: PointerEvent, picked: string | null): void {
     const m = this.m
     if (!m || this.moveDrag || this.instDrag || this.marquee) return
-    if (this.isPlaceOrWireMode()) return
+    if (this.viewOnly || this.isPlaceOrWireMode()) return
 
     // shift+drag on empty board (desktop mouse) = marquee rectangle
     if (picked === null && e.shiftKey && e.pointerType === 'mouse') {
@@ -3093,7 +3317,7 @@ export class BreadboardScene implements IBreadboardScene {
     if (!d || d.tint) return
     const rec = this.components.get(d.id)
     if (!rec) return
-    const rect = offboardBodyRect(rec.slot, rec.comp.pos)
+    const rect = offboardBodyRect(rec.slot, rec.comp.pos, terminalCount(rec.comp))
     const mat = new THREE.MeshBasicMaterial({
       color: DRAG_TINT_VALID,
       transparent: true,
@@ -3361,7 +3585,7 @@ export class BreadboardScene implements IBreadboardScene {
   /**
    * Per-frame paddle state: visible only in select mode while the sim is
    * stopped and that paddle's axis can still grow (modules for left/right,
-   * board-rows for up/down); gentle idle glass pulse; hover highlight eased
+   * board-rows for up/down); steady while idle; hover highlight eased
    * with a tiny scale spring. Hovering a paddle (desktop) reveals its quiet
    * "−" removal chip beneath when the axis has something to remove — eased
    * scale + opacity, warm-red tinted only while the chip itself is hovered.
@@ -3373,8 +3597,7 @@ export class BreadboardScene implements IBreadboardScene {
     // the board whenever the layout's rig differs, so they always agree here)
     const config = m.board.config
     const baseVisible =
-      !this.isPlaceOrWireMode() && this.telemetry === null && this.moveDrag === null
-    const pulse = m.reduced ? 0.5 : 0.5 + 0.5 * Math.sin(t * 2.1)
+      !this.viewOnly && !this.isPlaceOrWireMode() && this.telemetry === null && this.moveDrag === null
     let anyHover = false
     for (const p of m.paddles) {
       const capped =
@@ -3393,9 +3616,9 @@ export class BreadboardScene implements IBreadboardScene {
       const minusHover = this.paddleMinusHover === p.dir
       const hover = this.paddleHover === p.dir || minusHover
       anyHover ||= hover
-      p.mat.opacity = hover ? 0.55 : 0.3 + 0.07 * pulse
-      p.mat.emissiveIntensity = hover ? 0.85 : 0.28 + 0.2 * pulse
-      p.glyphMat.opacity = hover ? 1 : 0.72 + 0.18 * pulse
+      p.mat.opacity = hover ? 0.55 : 0.335
+      p.mat.emissiveIntensity = hover ? 0.85 : 0.38
+      p.glyphMat.opacity = hover ? 1 : 0.81
       const target = hover && !m.reduced ? 1.07 : 1
       const s = p.group.scale.x
       p.group.scale.setScalar(s + (target - s) * 0.25)
@@ -3587,9 +3810,8 @@ export class BreadboardScene implements IBreadboardScene {
     if (dir.lengthSq() < 1e-4) dir.set(HOME_DIR.x, HOME_DIR.y, HOME_DIR.z)
     dir.normalize()
     const radius = Math.max(sphere.radius, 1.1)
-    const vFov = THREE.MathUtils.degToRad(m.camera.fov)
-    const hFov = 2 * Math.atan(Math.tan(vFov / 2) * Math.max(m.camera.aspect, 0.01))
-    let dist = (radius / Math.sin(Math.min(vFov, hFov) / 2)) * 1.45
+    const { tanV, tanH } = this.lens(m)
+    let dist = (radius / Math.sin(Math.atan(Math.min(tanV, tanH)))) * 1.45
     dist = THREE.MathUtils.clamp(dist, m.controls.minDistance, m.controls.maxDistance * 0.85)
     const pos = dir.multiplyScalar(dist).add(tgt)
     this.focusActive = true
@@ -3670,11 +3892,27 @@ export class BreadboardScene implements IBreadboardScene {
   }
 
   /** Plan-extents of everything framable: the grid + off-board instrument units. */
-  private homeBounds(): { minX: number; maxX: number; minZ: number; maxZ: number } {
-    const config = boardConfigOf(this.layout)
+  private homeBounds(closeUp = false): { minX: number; maxX: number; minZ: number; maxZ: number } {
+    const layout = this.homeLayout ?? this.layout
+    const config = boardConfigOf(layout)
     let { minX, maxX, minZ, maxZ } = boardExtents(config)
+    if (closeUp && this.homeLayout) {
+      // a given home layout says where the work happens: frame those columns
+      // and let the empty rest of a long board run out of the picture
+      const cols = layout.components.flatMap((comp) => {
+        const entry = getEntry(comp.type)
+        const holes = entry && componentPinHoles(comp, entry, config.size)
+        return (holes ?? []).flatMap((h) => (h ? [holePosition(h).x] : []))
+      })
+      if (cols.length > 0) {
+        const from = Math.max(minX, Math.min(...cols) - HOME_SIDE_ROOM)
+        const to = Math.min(maxX, Math.max(...cols) + HOME_SIDE_ROOM)
+        minX = from
+        maxX = to
+      }
+    }
     // the "+" grow paddles float just past the grid's edges — keep them framed
-    const pad = PADDLE_GAP + PADDLE_SIZE
+    const pad = this.viewOnly ? 0 : PADDLE_GAP + PADDLE_SIZE
     if (config.count < MAX_BOARD_COUNT) {
       minX -= pad
       maxX += pad
@@ -3686,9 +3924,9 @@ export class BreadboardScene implements IBreadboardScene {
     // off-board instrument bodies (explicit `pos` honored — instruments are
     // movable) extend the framable bench; +margin past the terminal apron
     let slot = 0
-    for (const comp of this.layout.components) {
+    for (const comp of layout.components) {
       if (getEntry(comp.type)?.placement !== 'offboard') continue
-      const r = offboardBodyRect(slot++, comp.pos)
+      const r = offboardBodyRect(slot++, comp.pos, terminalCount(comp))
       minX = Math.min(minX, r.minX - 0.8)
       maxX = Math.max(maxX, r.maxX + 0.8)
       minZ = Math.min(minZ, r.minZ - 0.5)
@@ -3705,29 +3943,32 @@ export class BreadboardScene implements IBreadboardScene {
    * board, not a landscape-tuned crop. Returns true when home moved.
    */
   private computeHomeFraming(m: Mounted): boolean {
-    const b = this.homeBounds()
-    this.refitShadows(m, b) // the shadow camera tracks the same extents
+    const bench = this.homeBounds()
+    this.table?.fit(bench)
+    this.refitShadows(m, bench) // shadows cover the whole bench
+    const b = this.homeBounds(true)
+    b.maxZ = Math.min(b.maxZ, this.homeMaxZ)
+    const { dir, fwd, right, up } = this.home
     const cx = (b.minX + b.maxX) / 2
     const cz = (b.minZ + b.maxZ) / 2
-    const tanV = Math.tan(THREE.MathUtils.degToRad(m.camera.fov / 2))
-    const tanH = tanV * Math.max(m.camera.aspect, 0.01)
+    const { tanV, tanH } = this.lens(m)
     let d = MIN_HOME_DISTANCE
     for (const x of [b.minX, b.maxX]) {
       for (const y of [HOME_MIN_Y, HOME_MAX_Y]) {
         for (const z of [b.minZ, b.maxZ]) {
           const ox = x - cx
           const oz = z - cz
-          const px = ox * HOME_RIGHT.x + y * HOME_RIGHT.y + oz * HOME_RIGHT.z
-          const py = ox * HOME_UP.x + y * HOME_UP.y + oz * HOME_UP.z
-          const pf = ox * HOME_FWD.x + y * HOME_FWD.y + oz * HOME_FWD.z
+          const px = ox * right.x + y * right.y + oz * right.z
+          const py = ox * up.x + y * up.y + oz * up.z
+          const pf = ox * fwd.x + y * fwd.y + oz * fwd.z
           d = Math.max(d, Math.abs(px) / tanH - pf, Math.abs(py) / tanV - pf)
         }
       }
     }
-    d *= HOME_FIT_MARGIN
-    const hx = cx + HOME_DIR.x * d
-    const hy = HOME_DIR.y * d
-    const hz = cz + HOME_DIR.z * d
+    d *= HOME_FIT_MARGIN / this.homeZoom
+    const hx = cx + dir.x * d
+    const hy = dir.y * d
+    const hz = cz + dir.z * d
     const moved =
       Math.abs(hx - m.homePos.x) > 1e-3 ||
       Math.abs(hy - m.homePos.y) > 1e-3 ||
@@ -3757,7 +3998,8 @@ export class BreadboardScene implements IBreadboardScene {
     // +3 margin: leaning wires/tall parts at the rim still land in the map
     const r = Math.hypot(b.maxX - b.minX, b.maxZ - b.minZ) / 2 + 3
     const d = Math.max(60, r * 1.6)
-    m.keyLight.position.set(cx + KEY_DIR.x * d, KEY_DIR.y * d, cz + KEY_DIR.z * d)
+    const dir = this.photo ? PHOTO.keyDir : KEY_DIR
+    m.keyLight.position.set(cx + dir.x * d, dir.y * d, cz + dir.z * d)
     m.keyLight.target.position.set(cx, 0, cz)
     m.keyLight.target.updateMatrixWorld()
     const cam = m.keyLight.shadow.camera
@@ -3774,11 +4016,11 @@ export class BreadboardScene implements IBreadboardScene {
     m.renderer.shadowMap.needsUpdate = true
   }
 
-  /** True while the camera is (still) parked at the home framing. */
+  /** Parked at home, or already on the way there. */
   private cameraAtHome(m: Mounted): boolean {
     return (
-      m.camera.position.distanceToSquared(m.homePos) < 0.04 &&
-      m.controls.target.distanceToSquared(m.homeTarget) < 0.04
+      (this.camTween?.endPos ?? m.camera.position).distanceToSquared(m.homePos) < 0.04 &&
+      (this.camTween?.endTgt ?? m.controls.target).distanceToSquared(m.homeTarget) < 0.04
     )
   }
 
@@ -3800,10 +4042,9 @@ export class BreadboardScene implements IBreadboardScene {
     const radius = Math.max(sphere.radius, 5) + 1.5 // pad; floor avoids over-zoom on tiny circuits
     const tgt = new THREE.Vector3(sphere.center.x, 0, sphere.center.z)
     const dir = new THREE.Vector3().subVectors(m.homePos, m.homeTarget).normalize()
-    const vFov = THREE.MathUtils.degToRad(m.camera.fov)
-    const hFov = 2 * Math.atan(Math.tan(vFov / 2) * m.camera.aspect)
+    const { tanV, tanH } = this.lens(m)
     // sphere-tangent fit in the narrower FOV, +10% headroom for the chrome
-    const dist = (radius / Math.sin(Math.min(vFov, hFov) / 2)) * 1.1
+    const dist = (radius / Math.sin(Math.atan(Math.min(tanV, tanH)))) * 1.1
     const clamped = THREE.MathUtils.clamp(dist, m.controls.minDistance, m.controls.maxDistance)
     const pos = dir.multiplyScalar(clamped).add(tgt)
     return { pos, tgt }
@@ -4020,12 +4261,14 @@ export class BreadboardScene implements IBreadboardScene {
   private handleResize(): void {
     const m = this.m
     if (!m) return
+    this.wake()
     const w = m.container.clientWidth
     const h = m.container.clientHeight
     if (w < 1 || h < 1) return
     const wasHome = this.cameraAtHome(m)
     m.camera.aspect = w / h
     m.camera.updateProjectionMatrix()
+    this.applyInsets(m)
     m.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2)) // keep the ≤2 cap
     m.renderer.setSize(w, h)
     this.modes.setSize(w, h) // composer targets track the canvas (after setSize)

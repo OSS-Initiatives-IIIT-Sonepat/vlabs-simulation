@@ -20,6 +20,7 @@
 import * as THREE from 'three'
 import type { ComponentInstance } from '../../model/types'
 import type { CatalogEntry } from '../../model/catalog'
+import { setTransmission } from '../internal/fixed-look'
 import { paramOf } from '../../model/catalog'
 import type { RoutedComponent } from '../internal/wire-router'
 import {
@@ -212,6 +213,8 @@ export function buildLed(
         emissiveIntensity: 0,
       })
 
+  setTransmission(glass, glass.transmission)
+
   const bodyGroup = new THREE.Group()
   if (rp) {
     // LEDs always stand dome-up: the geometry is authored for the router's
@@ -389,11 +392,11 @@ export function buildLed(
     if (waterClear) {
       glass.color.setHex(LED_GLASS_CLEAR.color)
       glass.roughness = LED_GLASS_CLEAR.roughness
-      glass.transmission = LED_GLASS_CLEAR.transmission
+      setTransmission(glass, LED_GLASS_CLEAR.transmission)
     } else {
       glass.color.copy(tint)
       glass.roughness = LED_GLASS_DIFFUSED.roughness
-      glass.transmission = LED_GLASS_DIFFUSED.transmission
+      setTransmission(glass, LED_GLASS_DIFFUSED.transmission)
     }
   }
 
@@ -405,7 +408,7 @@ export function buildLed(
         // (numeric-only change — no shader recompile from program flag flips)
         glass.color.setHex(LED_GLASS_BURNED.color)
         glass.roughness = LED_GLASS_BURNED.roughness
-        glass.transmission = waterClear ? 0.12 : 0.05
+        setTransmission(glass, waterClear ? 0.12 : 0.05)
         glass.emissiveIntensity = 0
         dieMat.emissiveIntensity = 0
         dieMat.color.setHex(0x191813)
@@ -498,7 +501,7 @@ function to92BodyGeometry(): THREE.BufferGeometry {
 }
 
 export function buildTo92(
-  _comp: ComponentInstance,
+  comp: ComponentInstance,
   entry: CatalogEntry,
   pins: THREE.Vector3[],
   routed?: RoutedComponent,
@@ -527,7 +530,8 @@ export function buildTo92(
 
   // printed part number + lot code on the flat face (faces local +Z) — the
   // bevel pushes the face to faceZ+0.05, so +0.075 keeps the ink 0.025 proud
-  const code = shortLabel(entry)
+  const model = String(paramOf(comp.params, entry, 'model') ?? '')
+  const code = model && model !== 'custom' ? model : shortLabel(entry)
   const lblMat = labelMaterial(code, { w: 256, h: 80, fg: '#d6d6d8' })
   if (lblMat) {
     const lblGeo = cachedGeometry('to92-label', () => new THREE.PlaneGeometry(1.0, 0.36))

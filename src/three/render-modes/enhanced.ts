@@ -127,6 +127,16 @@ class ScaledSAOPass extends SAOPass {
   }
 }
 
+/** Tone mapping depends on the target, so shaders are compiled per target. */
+export function compileFor(ctx: RenderContext, target: THREE.WebGLRenderTarget | null): Promise<unknown> {
+  const { renderer, scene, camera } = ctx
+  const previous = renderer.getRenderTarget()
+  renderer.setRenderTarget(target)
+  const done = renderer.compileAsync(scene, camera)
+  renderer.setRenderTarget(previous)
+  return done
+}
+
 export class EnhancedPipeline {
   private readonly ctx: RenderContext
   private readonly composer: EffectComposer
@@ -139,6 +149,8 @@ export class EnhancedPipeline {
   /** Equirect HDR env (null until the .hdr finishes loading). */
   private envTexture: THREE.Texture | null = null
   private envLoadStarted = false
+  /** Settles when the HDRI is in place, or has failed to load. */
+  private envSettled: Promise<void> = Promise.resolve()
   private active = false
   private disposed = false
 
@@ -213,7 +225,7 @@ export class EnhancedPipeline {
   private loadEnvironment(): void {
     if (this.envLoadStarted) return
     this.envLoadStarted = true
-    new RGBELoader().loadAsync(HDRI_URL).then(
+    this.envSettled = new RGBELoader().loadAsync(HDRI_URL).then(
       (tex) => {
         if (this.disposed) {
           tex.dispose()
@@ -223,6 +235,7 @@ export class EnhancedPipeline {
         this.envTexture = tex
         // If we're already live, swap the env in now that it exists.
         if (this.active) this.applyEnvironment()
+        this.ctx.requestFrame()
       },
       (err) => {
         // Offline / asset missing: Enhanced still runs on the scene's own
@@ -387,6 +400,17 @@ export class EnhancedPipeline {
       if (skip) skips.push(mesh)
     })
     this.saoPass.setPrepassSkips(skips)
+  }
+
+  /**
+   * Compile the scene's shaders for the composer without blocking the page.
+   * Lighting is part of a shader's identity, so this waits for the HDRI
+   * (briefly — a slow network must not hold back the first picture).
+   */
+  async compile(): Promise<void> {
+    await Promise.race([this.envSettled, new Promise((r) => setTimeout(r, 1500))])
+    if (this.disposed) return
+    await compileFor(this.ctx, this.composer.renderTarget1)
   }
 
   /** Draw one composed frame. No steady-state per-frame allocations. */

@@ -37,15 +37,17 @@ import {
   buildResistor,
 } from './meshes/passives'
 import { buildLed, buildTo92 } from './meshes/semis'
-import { buildButton, buildDipSwitch, buildSlideSwitch } from './meshes/switches'
+import { buildButton, buildDipSwitch, buildLogicSwitches, buildSlideSwitch } from './meshes/switches'
 import { buildDip, buildSevenSeg } from './meshes/ics'
-import { buildBuzzer, buildInstrumentBox, buildProbe } from './meshes/instruments'
+import { buildBattery, buildBuzzer, buildInstrumentBox, buildMainsTransformer, buildProbe } from './meshes/instruments'
 import {
   buildEsp32,
   buildMotor,
   buildNano,
   buildNtc,
+  buildBridge,
   buildRelay,
+  buildTransformer,
   buildRgbLed,
   buildServo,
 } from './meshes/modules'
@@ -88,6 +90,11 @@ export function updateComponentVisual(
   telemetry: ComponentTelemetry | null,
 ): void {
   updaters.get(built.object)?.(comp, entry, telemetry)
+}
+
+/** Does this part change its look with telemetry at all? */
+export function hasLiveVisual(built: BuiltComponent): boolean {
+  return updaters.has(built.object)
 }
 
 const TEXTURE_SLOTS = [
@@ -195,10 +202,26 @@ function dispatch(
         if (pins.length >= 1) return buildBuzzer(comp, entry, pins)
         break
       case 'psu':
-        if (pins.length >= 1) return buildInstrumentBox(comp, entry, pins, 'psu')
-        break
       case 'fungen':
-        if (pins.length >= 1) return buildInstrumentBox(comp, entry, pins, 'fungen')
+      case 'acsource':
+      case 'meter':
+      case 'scope':
+        if (pins.length >= 1) return buildInstrumentBox(comp, entry, pins, shape)
+        break
+      case 'mainsxfmr':
+        if (pins.length >= 3) return buildMainsTransformer(comp, entry, pins)
+        break
+      case 'logicswitches':
+        if (pins.length >= 2) return buildLogicSwitches(comp, entry, pins)
+        break
+      case 'battery':
+        if (pins.length >= 2) return buildBattery(comp, entry, pins)
+        break
+      case 'transformer':
+        if (pins.length >= 4) return buildTransformer(comp, entry, pins)
+        break
+      case 'bridge':
+        if (pins.length >= 4) return buildBridge(comp, entry, pins)
         break
       case 'probe':
         if (pins.length >= 1) return buildProbe(comp, entry, pins)

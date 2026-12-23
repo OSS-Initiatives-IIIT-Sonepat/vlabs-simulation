@@ -15,7 +15,7 @@
 
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
-import type { ComponentInstance } from '../../model/types'
+import type { ComponentInstance, ComponentTelemetry, ScopeTrace } from '../../model/types'
 import type { CatalogEntry } from '../../model/catalog'
 import { paramOf } from '../../model/catalog'
 import { TERMINAL_TOP_Y } from '../internal/wires'
@@ -115,6 +115,8 @@ export function buildBuzzer(
 
 const SCREEN_W = 256
 const SCREEN_H = 128
+/** canvas pixels per drawing unit */
+const SCREEN_SCALE = 2
 
 /** CRT-ish scanlines over the finished screen image (subtle, every 4px). */
 function applyScanlines(ctx: CanvasRenderingContext2D): void {
@@ -122,38 +124,79 @@ function applyScanlines(ctx: CanvasRenderingContext2D): void {
   for (let y = 0; y < SCREEN_H; y += 4) ctx.fillRect(0, y, SCREEN_W, 1)
 }
 
-/**
- * Full screen image, INCLUDING all static lettering (instrument name). The
- * name used to be a separate floating text plane in front of the faceplate —
- * coplanar with the screen's top edge, so 'DC POWER' visibly noclipped
- * through the glass. Baked into the same canvas the live values redraw on,
- * it can never clip anything.
- */
-function drawScreen(
+/** Everything that differs between two bench boxes. */
+interface Instrument {
+  /** silkscreen model name */
+  model: string
+  knob: string
+  /** legend next to each binding post */
+  posts: [string, string]
+  /** changes whenever the screen has to be redrawn */
+  key(c: ComponentInstance, e: CatalogEntry, t: ComponentTelemetry | null): string
+  draw(ctx: CanvasRenderingContext2D, c: ComponentInstance, e: CatalogEntry, t: ComponentTelemetry | null): void
+}
+
+export type InstrumentKind = 'psu' | 'fungen' | 'acsource' | 'meter' | 'scope'
+
+/** Title, one big value, one caption. */
+function drawValue(
   ctx: CanvasRenderingContext2D,
-  kind: 'psu' | 'fungen',
-  comp: ComponentInstance,
-  entry: CatalogEntry,
+  title: string,
+  value: string,
+  caption: string,
+  ink: string,
+  dim: string,
 ): void {
-  ctx.fillStyle = '#08131f'
-  ctx.fillRect(0, 0, SCREEN_W, SCREEN_H)
-  ctx.strokeStyle = '#1d3a55'
-  ctx.lineWidth = 4
-  ctx.strokeRect(2, 2, SCREEN_W - 4, SCREEN_H - 4)
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  if (kind === 'psu') {
-    ctx.fillStyle = '#3d6e8f'
-    ctx.font = 'bold 17px Arial, sans-serif'
-    ctx.fillText('DC POWER', SCREEN_W / 2, 19)
-    const v = Number(paramOf(comp.params, entry, 'voltage') ?? 5)
-    ctx.fillStyle = '#6ee7f0'
-    ctx.font = 'bold 52px "Courier New", monospace'
-    ctx.fillText(`${v.toFixed(1)} V`, SCREEN_W / 2, 64)
-    ctx.fillStyle = '#3d6e8f'
-    ctx.font = 'bold 20px Arial, sans-serif'
-    ctx.fillText('DC OUTPUT', SCREEN_W / 2, 106)
-  } else {
+  ctx.fillStyle = dim
+  ctx.font = 'bold 17px Arial, sans-serif'
+  ctx.fillText(title, SCREEN_W / 2, 19)
+  ctx.fillStyle = ink
+  ctx.font = `bold ${value.length > 7 ? 44 : 52}px "Courier New", monospace`
+  ctx.fillText(value, SCREEN_W / 2, 64, SCREEN_W - 16)
+  ctx.fillStyle = dim
+  ctx.font = 'bold 20px Arial, sans-serif'
+  ctx.fillText(caption, SCREEN_W / 2, 106)
+}
+
+const INSTRUMENTS: Record<InstrumentKind, Instrument> = {
+  psu: {
+    model: 'BS-3005  DC SUPPLY',
+    knob: 'VOLTAGE',
+    posts: ['+', '−'],
+    key: (c, e) => String(paramOf(c.params, e, 'voltage') ?? 5),
+    draw(ctx, c, e) {
+      const v = Number(paramOf(c.params, e, 'voltage') ?? 5)
+      drawValue(ctx, 'DC POWER', `${v.toFixed(2)} V`, 'DC OUTPUT', '#6ee7f0', '#3d6e8f')
+    },
+  },
+  acsource: {
+    model: 'BS-AC250  AC SOURCE',
+    knob: 'VOLTAGE',
+    posts: ['L', 'N'],
+    key: (c, e) => `${paramOf(c.params, e, 'voltage')}|${paramOf(c.params, e, 'frequency')}`,
+    draw(ctx, c, e) {
+      const v = Number(paramOf(c.params, e, 'voltage') ?? 12)
+      const f = Number(paramOf(c.params, e, 'frequency') ?? 50)
+      drawValue(ctx, 'AC POWER', `${v.toFixed(1)} V~`, `RMS   ${formatHz(f)}`, '#ffc46b', '#94703a')
+    },
+  },
+  meter: {
+    model: 'BS-DM40  MULTIMETER',
+    knob: 'MODE',
+    posts: ['+', 'COM'],
+    key: (c, e, t) => `${paramOf(c.params, e, 'mode')}|${t?.reading?.text ?? ''}`,
+    draw(ctx, c, e, t) {
+      const mode = String(paramOf(c.params, e, 'mode') ?? '')
+      drawValue(ctx, e.label.toUpperCase(), t?.reading?.text ?? '– – –', mode, '#b9f5c8', '#4d8060')
+    },
+  },
+  fungen: {
+    model: 'BS-FG20  FUNCTION GEN',
+    knob: 'FREQUENCY',
+    posts: ['OUT', 'GND'],
+    key: (c, e) =>
+      ['waveform', 'frequency', 'amplitude'].map((k) => paramOf(c.params, e, k)).join('|'),
+    draw(ctx, comp, entry) {
     ctx.fillStyle = '#4a7a3c'
     ctx.font = 'bold 17px Arial, sans-serif'
     ctx.fillText('FUNCTION GEN', SCREEN_W / 2, 19)
@@ -164,7 +207,8 @@ function drawScreen(
     ctx.fillText(formatHz(fr), SCREEN_W / 2, 56)
     ctx.fillStyle = '#5f9e4a'
     ctx.font = 'bold 20px Arial, sans-serif'
-    ctx.fillText(wf.toUpperCase(), SCREEN_W / 2 + 40, 100)
+    const vpp = 2 * Number(paramOf(comp.params, entry, 'amplitude') ?? 0)
+    ctx.fillText(vpp > 0 ? `${formatVolts(vpp)}pp` : 'OUTPUT 0 V', SCREEN_W / 2 + 40, 100, 130)
     // waveform glyph
     ctx.strokeStyle = '#9ef07a'
     ctx.lineWidth = 3
@@ -194,13 +238,117 @@ function drawScreen(
       ctx.lineTo(x0 + 60, y0 - amp)
     }
     ctx.stroke()
-  }
-  applyScanlines(ctx)
+    },
+  },
+  scope: {
+    model: 'BS-DS1  OSCILLOSCOPE',
+    knob: 'TIME/DIV',
+    posts: ['CH1', 'GND'],
+    key: (c, e, t) => {
+      const s = t?.trace
+      // a sample of the points is enough to notice that the picture changed
+      return s
+        ? `${s.timePerDiv}|${s.vpp}|${s.frequency}|${s.v.filter((_, i) => i % 40 === 0).join()}`
+        : `off|${paramOf(c.params, e, 'timePerDiv')}`
+    },
+    draw(ctx, _c, _e, t) {
+      drawTrace(ctx, t?.trace ?? null)
+    },
+  },
 }
 
-function screenKey(kind: 'psu' | 'fungen', comp: ComponentInstance, entry: CatalogEntry): string {
-  if (kind === 'psu') return String(paramOf(comp.params, entry, 'voltage') ?? 5)
-  return `${paramOf(comp.params, entry, 'waveform') ?? 'square'}|${paramOf(comp.params, entry, 'frequency') ?? 1}`
+/** Volts with an m/µ prefix, trailing zeros dropped. */
+function formatVolts(v: number): string {
+  const a = Math.abs(v)
+  if (a >= 0.9995) return `${+v.toPrecision(3)} V`
+  return a >= 0.9995e-3 ? `${+(v * 1e3).toPrecision(3)} mV` : `${+(v * 1e6).toPrecision(3)} µV`
+}
+
+function formatSeconds(s: number): string {
+  if (s >= 1) return `${+s.toPrecision(3)} s`
+  return s >= 1e-3 ? `${+(s * 1e3).toPrecision(3)} ms` : `${+(s * 1e6).toPrecision(3)} µs`
+}
+
+/** Smallest 1-2-5 step that fits `span` volts into six divisions. */
+function voltsPerDiv(span: number): number {
+  const raw = Math.max(span, 1e-3) / 6
+  const decade = 10 ** Math.floor(Math.log10(raw))
+  return decade * ([1, 2, 5, 10].find((s) => s * decade >= raw * 0.999) ?? 10)
+}
+
+/** Graticule, the captured sweep, and the measurements along the bottom. */
+function drawTrace(ctx: CanvasRenderingContext2D, s: ScopeTrace | null): void {
+  const [x0, y0, w, h] = [8, 7, SCREEN_W - 16, 92]
+  ctx.strokeStyle = '#1b3b3a'
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  for (let i = 0; i <= 10; i++) {
+    ctx.moveTo(x0 + (i / 10) * w, y0)
+    ctx.lineTo(x0 + (i / 10) * w, y0 + h)
+  }
+  for (let j = 0; j <= 8; j++) {
+    ctx.moveTo(x0, y0 + (j / 8) * h)
+    ctx.lineTo(x0 + w, y0 + (j / 8) * h)
+  }
+  ctx.stroke()
+  ctx.fillStyle = '#f2d14b'
+  ctx.font = 'bold 15px Arial, sans-serif'
+  if (!s) {
+    ctx.fillText('NO SIGNAL', SCREEN_W / 2, 114)
+    return
+  }
+  // keep 0 V on screen unless the signal is a small wiggle far away from it
+  const nearZero = s.vpp > 0.15 * Math.max(Math.abs(s.min), Math.abs(s.max))
+  const lo = nearZero ? Math.min(s.min, 0) : s.min
+  const hi = nearZero ? Math.max(s.max, 0) : s.max
+  const perDiv = voltsPerDiv(hi - lo)
+  const centre = (lo + hi) / 2
+  const y = (v: number) => y0 + h / 2 - ((v - centre) / (perDiv * 8)) * h
+  if (nearZero) {
+    ctx.strokeStyle = '#3f6f6c'
+    ctx.beginPath()
+    ctx.moveTo(x0, y(0))
+    ctx.lineTo(x0 + w, y(0))
+    ctx.stroke()
+  }
+  ctx.strokeStyle = '#ffe26a'
+  ctx.lineWidth = 2
+  ctx.beginPath()
+  s.v.forEach((v, i) => ctx.lineTo(x0 + (i / 399) * w, y(v)))
+  ctx.stroke()
+  const signal = s.frequency ? `${formatVolts(s.vpp)}pp  ${formatHz(+s.frequency.toPrecision(3))}` : `${formatVolts(s.mean)} DC`
+  ctx.textAlign = 'left'
+  ctx.fillText(signal, 9, 114, 132)
+  ctx.textAlign = 'right'
+  ctx.fillStyle = '#9a8a45'
+  ctx.font = 'bold 12px Arial, sans-serif'
+  ctx.fillText(`${formatVolts(perDiv)}  ${formatSeconds(s.timePerDiv)} /div`, SCREEN_W - 9, 114, 104)
+  ctx.textAlign = 'center'
+}
+
+/**
+ * Full screen image, INCLUDING all static lettering (instrument name). The
+ * name used to be a separate floating text plane in front of the faceplate —
+ * coplanar with the screen's top edge, so 'DC POWER' visibly noclipped
+ * through the glass. Baked into the same canvas the live values redraw on,
+ * it can never clip anything.
+ */
+function drawScreen(
+  ctx: CanvasRenderingContext2D,
+  spec: Instrument,
+  comp: ComponentInstance,
+  entry: CatalogEntry,
+  tele: ComponentTelemetry | null,
+): void {
+  ctx.fillStyle = '#08131f'
+  ctx.fillRect(0, 0, SCREEN_W, SCREEN_H)
+  ctx.strokeStyle = '#1d3a55'
+  ctx.lineWidth = 4
+  ctx.strokeRect(2, 2, SCREEN_W - 4, SCREEN_H - 4)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  spec.draw(ctx, comp, entry, tele)
+  applyScanlines(ctx)
 }
 
 /**
@@ -242,8 +390,9 @@ export function buildInstrumentBox(
   comp: ComponentInstance,
   entry: CatalogEntry,
   pins: THREE.Vector3[],
-  kind: 'psu' | 'fungen',
+  kind: InstrumentKind,
 ): BuildResult {
+  const spec = INSTRUMENTS[kind]
   const group = new THREE.Group()
   const c = centroidOf(pins)
   const postZ = c.z
@@ -325,13 +474,16 @@ export function buildInstrumentBox(
   }
 
   // screen (per-instance canvas so params can be redrawn live)
-  let redraw: ((c2: ComponentInstance, e2: CatalogEntry) => void) | null = null
+  let redraw:
+    | ((c2: ComponentInstance, e2: CatalogEntry, t2: ComponentTelemetry | null) => void)
+    | null = null
   if (typeof document !== 'undefined') {
     const canvas = document.createElement('canvas')
-    canvas.width = SCREEN_W
-    canvas.height = SCREEN_H
+    canvas.width = SCREEN_W * SCREEN_SCALE
+    canvas.height = SCREEN_H * SCREEN_SCALE
     const ctx = canvas.getContext('2d')
     if (ctx) {
+      ctx.scale(SCREEN_SCALE, SCREEN_SCALE)
       const tex = new THREE.CanvasTexture(canvas)
       tex.colorSpace = THREE.SRGBColorSpace
       tex.anisotropy = 4
@@ -349,14 +501,14 @@ export function buildInstrumentBox(
       screen.position.set(c.x, screenY, faceZ + 0.01)
       group.add(screen)
       let lastKey = ''
-      redraw = (c2, e2) => {
-        const key = screenKey(kind, c2, e2)
+      redraw = (c2, e2, t2) => {
+        const key = spec.key(c2, e2, t2)
         if (key === lastKey) return
         lastKey = key
-        drawScreen(ctx, kind, c2, e2)
+        drawScreen(ctx, spec, c2, e2, t2)
         tex.needsUpdate = true
       }
-      redraw(comp, entry)
+      redraw(comp, entry, null)
     }
   }
 
@@ -382,8 +534,7 @@ export function buildInstrumentBox(
   // printed panel legends: model name + power LED share the narrow free band
   // between the corner bumper, the bezel's bottom rail and the left binding
   // post's hex nut (the post hardware owns the lower-left panel now)
-  const model = kind === 'psu' ? 'BS-3005  DC SUPPLY' : 'BS-FG20  FUNCTION GEN'
-  const modelMat = labelMaterial(model, { w: 256, h: 32, fg: '#2a2d31' })
+  const modelMat = labelMaterial(spec.model, { w: 256, h: 32, fg: '#2a2d31' })
   if (modelMat) {
     const lbl = new THREE.Mesh(
       cachedGeometry('inst-model-geo-sm', () => new THREE.PlaneGeometry(0.95, 0.12)),
@@ -436,7 +587,7 @@ export function buildInstrumentBox(
   )
   pointer.position.set(knobX, 1.22, faceZ + 0.485)
   group.add(pointer)
-  const knobLbl = labelMaterial(kind === 'psu' ? 'VOLTAGE' : 'FREQUENCY', { w: 128, h: 32, fg: '#2a2d31' })
+  const knobLbl = labelMaterial(spec.knob, { w: 128, h: 32, fg: '#2a2d31' })
   if (knobLbl) {
     const lbl = new THREE.Mesh(
       cachedGeometry('inst-knob-lbl-geo', () => new THREE.PlaneGeometry(0.9, 0.22)),
@@ -484,7 +635,7 @@ export function buildInstrumentBox(
   const darkMat = cachedMaterial('inst-post-dark', () =>
     new THREE.MeshPhysicalMaterial({ color: 0x0c0c0e, roughness: 0.8, metalness: 0 }),
   )
-  const postLabels = kind === 'psu' ? ['+', '−'] : ['OUT', 'GND']
+  const postLabels = spec.posts
   pins.forEach((p, i) => {
     const insulator = plastic(i === 0 ? 0xc02020 : 0x1a1a1d, 0.32)
     const hex = new THREE.Mesh(hexGeo, metal(0xc9ccd1, 0.28))
@@ -526,10 +677,99 @@ export function buildInstrumentBox(
   return {
     object: group,
     pinWorld,
-    update: (c2, e2) => {
-      redraw?.(c2, e2)
+    update: (c2, e2, t2) => {
+      redraw?.(c2, e2, t2)
     },
   }
+}
+
+// ---------------------------------------------------------------------------
+// Mains transformer (laminated core, two windings, three output posts)
+// ---------------------------------------------------------------------------
+
+export function buildMainsTransformer(
+  comp: ComponentInstance,
+  entry: CatalogEntry,
+  pins: THREE.Vector3[],
+): BuildResult {
+  const group = new THREE.Group()
+  const c = centroidOf(pins)
+  const z = c.z - 2
+  const statics: THREE.Object3D[] = []
+  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, dz = 0) => {
+    const m = new THREE.Mesh(geo, mat)
+    m.position.set(c.x + x, y, z + dz)
+    statics.push(m)
+    return m
+  }
+  const steel = metal(0x6b7078, 0.5)
+  const base = Math.max(6.4, pins[pins.length - 1].x - pins[0].x + 1.4)
+  add(new THREE.BoxGeometry(base, 0.18, 2.9), metal(0x9aa0a8, 0.45), 0, 0.09)
+  // lamination stack: thin plates with visible gaps
+  for (let i = 0; i < 9; i++) add(new THREE.BoxGeometry(5, 3.6, 0.13), steel, 0, 2, -0.72 + i * 0.18)
+  for (const [x, colour] of [[-1.15, 0x8c4a1c], [1.15, 0xc98a3a]] as const) {
+    add(new RoundedBoxGeometry(1.7, 2.3, 2.5, 3, 0.3), plastic(colour, 0.42), x, 2)
+  }
+  add(new RoundedBoxGeometry(base - 0.4, 0.7, 0.9, 2, 0.1), plastic(0x1c1f24, 0.6), 0, 0.5, 1.05)
+  pins.forEach((p, i) => {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 1.1, 14), metal(0xd8dadd, 0.25))
+    post.rotation.x = Math.PI / 2
+    post.position.set(p.x, TERMINAL_TOP_Y - 0.1, p.z - 0.4)
+    const collar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.26, 0.26, 0.3, 18),
+      plastic((pins.length === 3 ? [0xc02020, 0x1a1a1d, 0x2458c0] : [0xc02020, 0x1a1a1d])[i % (pins.length === 3 ? 3 : 2)], 0.32),
+    )
+    collar.rotation.x = Math.PI / 2
+    collar.position.set(p.x, TERMINAL_TOP_Y - 0.1, p.z - 0.5)
+    statics.push(post, collar)
+  })
+  for (const m of mergeStatic(statics)) group.add(m)
+  const volts = (key: string) => +Number(paramOf(comp.params, entry, key) ?? 12).toFixed(1)
+  const rating = pins.length === 3 ? `${volts('voltage')}-0-${volts('voltage')} V` : `${volts('primary')} / ${volts('secondary')} V`
+  const label = labelMaterial(rating, { w: 256, h: 64, fg: '#f4f4f4' })
+  if (label) {
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.6), label)
+    plate.position.set(c.x, 3.45, z + 0.82)
+    group.add(plate)
+  }
+  return { object: group, pinWorld: pins.map((p) => new THREE.Vector3(p.x, TERMINAL_TOP_Y, p.z)) }
+}
+
+// ---------------------------------------------------------------------------
+// Battery (9 V block; the snaps reach the scene's terminal attach points)
+// ---------------------------------------------------------------------------
+
+export function buildBattery(
+  _comp: ComponentInstance,
+  _entry: CatalogEntry,
+  pins: THREE.Vector3[],
+): BuildResult {
+  const group = new THREE.Group()
+  const c = centroidOf(pins)
+  const z = c.z - 1.75
+  const statics: THREE.Object3D[] = []
+  const box = (w: number, x: number, mat: THREE.Material) => {
+    const m = new THREE.Mesh(new RoundedBoxGeometry(w, 2.2, 1.9, 2, 0.12), mat)
+    m.position.set(c.x + x, 1.1, z)
+    statics.push(m)
+  }
+  box(3.2, 0.9, plastic(0x17181b, 0.45))
+  box(1.9, -1.6, metal(0xb87333, 0.35))
+  pins.forEach((p, i) => {
+    // a stub from the case to the exact point where wires attach
+    const stub = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.95, 14), metal(0xd8dadd, 0.25))
+    stub.rotation.x = Math.PI / 2
+    stub.position.set(p.x, TERMINAL_TOP_Y - 0.1, p.z - 0.35)
+    const collar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.26, 0.26, 0.25, 18),
+      plastic(i === 0 ? 0xc02020 : 0x1a1a1d, 0.32),
+    )
+    collar.rotation.x = Math.PI / 2
+    collar.position.set(p.x, TERMINAL_TOP_Y - 0.1, z + 1.05)
+    statics.push(stub, collar)
+  })
+  for (const m of mergeStatic(statics)) group.add(m)
+  return { object: group, pinWorld: pins.map((p) => new THREE.Vector3(p.x, TERMINAL_TOP_Y, p.z)) }
 }
 
 // ---------------------------------------------------------------------------
@@ -551,7 +791,7 @@ export function buildProbe(
   const group = new THREE.Group()
   const p = pins[0] ?? new THREE.Vector3()
   const ch = Math.round(Number(paramOf(comp.params, entry, 'channel') ?? 1))
-  const color = CHANNEL_COLORS[ch] ?? CHANNEL_COLORS[1]
+  const color = entry.visual?.color === 'black' ? 0x0c0c0e : (CHANNEL_COLORS[ch] ?? CHANNEL_COLORS[1])
 
   // the whole clip is static → everything merges per material at the end
   // (boot plastic / channel ring / hook metal = 3 draws, down from 11)

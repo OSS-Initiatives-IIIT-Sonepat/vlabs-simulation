@@ -8,7 +8,7 @@
  *    ~1.12 → 1.0 scale overshoot plus a one-shot squash-and-stretch (a hair
  *    wider than tall on landing, then relax); calling show() again while
  *    visible (hopping between adjacent holes) retriggers a smaller pop
- *    (~1.06 overshoot); resting = gentle breathing glow; leave = quick fade
+ *    (~1.06 overshoot); resting = steady glow; leave = quick fade
  *    with NO scale animation; reduced motion = crossfade only.
  *  - makeHoleLabel(): ONE pooled CanvasTexture sprite showing the hovered
  *    hole's coordinate (e.g. "e23") on a tiny dark-glass rounded card,
@@ -75,9 +75,6 @@ const POP_RISE = 0.55
 /** Fade ramps: appear crossfade-in and the on-leave quick fade (seconds). */
 const FADE_IN_SECONDS = 0.12
 const HIDE_SECONDS = 0.12
-/** Breathing glow: small amplitude, slow — "subtle" per the design ask. */
-const BREATH_AMPLITUDE = 0.07
-const BREATH_RATE = 2.4 // rad/s
 
 // ---------------------------------------------------------------------------
 // Hover ring
@@ -99,7 +96,6 @@ const RING_VERT = /* glsl */ `
  */
 const RING_FRAG = /* glsl */ `
   uniform vec3 uColor;
-  uniform float uIntensity;
   uniform float uFade;
   varying vec2 vUv;
   void main() {
@@ -107,7 +103,7 @@ const RING_FRAG = /* glsl */ `
     float core = exp(-pow((d - 0.36) / 0.08, 2.0));
     float halo = 0.34 * exp(-pow((d - 0.36) / 0.24, 2.0));
     float fill = 0.07 * exp(-pow(d / 0.30, 2.0));
-    float a = (core + halo + fill) * uIntensity * uFade;
+    float a = (core + halo + fill) * uFade;
     // User-tuned: modest phosphor, not a beacon — the crisp
     // core carries the definition, the dimmed sub-1.0 boost kills the bloom.
     gl_FragColor = vec4(uColor * a * 0.85, clamp(a, 0.0, 1.0));
@@ -130,12 +126,12 @@ export interface HoverRing {
   /** Quick fade out (no scale animation), then hide. No-op when already hidden/hiding. */
   hide(time: number): void
   /**
-   * Drive the breathing glow + show/hide pulses. Call once per frame with
+   * Drive the show/hide pulses. Call once per frame with
    * elapsed seconds (shared app clock). Allocation-free; near-zero cost
    * while hidden.
    */
   tick(time: number): void
-  /** Reduced motion: crossfade only — no scale pulses, no breathing. */
+  /** Reduced motion: crossfade only — no scale pulses. */
   setReducedMotion(reduced: boolean): void
   /** Free the per-instance geometry + material (one ring per scene). */
   dispose(): void
@@ -172,14 +168,12 @@ export function makeHoverRing(): HoverRing {
   const geometry = new THREE.PlaneGeometry(RING_PLANE, RING_PLANE)
   geometry.rotateX(-Math.PI / 2)
   geometry.translate(0, RING_Y, 0) // baked: caller positions at the hole (y=0)
-  const intensity = { value: 1 }
   const fade = { value: 0 }
   const material = new THREE.ShaderMaterial({
     vertexShader: RING_VERT,
     fragmentShader: RING_FRAG,
     uniforms: {
       uColor: { value: new THREE.Color(RING_COLOR) },
-      uIntensity: intensity,
       uFade: fade,
     },
     transparent: true,
@@ -242,8 +236,6 @@ export function makeHoverRing(): HoverRing {
     },
     tick(time) {
       if (mode === 'hidden') return
-      // gentle breathing glow while visible (flat under reduced motion)
-      intensity.value = 1 + (reduced ? 0 : BREATH_AMPLITUDE * Math.sin(time * BREATH_RATE))
       if (mode === 'hiding') {
         const k = Math.min(1, (time - fadeT0) / HIDE_SECONDS)
         fade.value = fadeFrom * (1 - k)
@@ -282,7 +274,6 @@ export function makeHoverRing(): HoverRing {
     setReducedMotion(flag) {
       reduced = flag
       if (flag) {
-        intensity.value = 1
         popT0 = -1
         mesh.scale.setScalar(1)
       }

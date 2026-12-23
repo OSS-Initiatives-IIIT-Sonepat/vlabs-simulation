@@ -24,7 +24,7 @@ import type {
   SimIssue,
   SimTelemetry,
 } from '../model/types'
-import { isBoardCount, isBoardSizeId } from '../model/types'
+import { isBoardCount, isBoardRows, isBoardSizeId } from '../model/types'
 import { componentPinHoles, formatHole } from '../model/breadboard'
 import { getEntry } from '../model/catalog'
 import type { CatalogEntry } from '../model/catalog'
@@ -33,8 +33,9 @@ import type { ChipInstance, ChipStepCtx, PinDrive } from './chip-api'
 import { buildNetlist } from './netlist'
 import type { Netlist } from './netlist'
 import { MnaSystem, solveNewton } from './mna'
-import { createDevice, LedDevice, PowerSupplyDevice } from './devices'
-import type { AnalogDevice } from './devices'
+import './devices'
+import './bench-devices'
+import { createDevice, type AnalogDevice } from './device-api'
 
 /** Default simulation time step (seconds). */
 export const DEFAULT_DT = 5e-5
@@ -137,10 +138,8 @@ export class SimEngine {
   private readonly devices: AnalogDevice[] = []
   private readonly chips: ChipRuntime[] = []
   private readonly deviceById = new Map<string, AnalogDevice>()
-  private readonly leds: LedDevice[] = []
-  private readonly supplies: PowerSupplyDevice[] = []
-  private readonly ledReported: Uint8Array
-  private readonly supplyWarned: Uint8Array
+  /** devices that can report a problem and have not done so yet */
+  private watched: AnalogDevice[] = []
   private readonly isLinear: boolean
   private readonly issueKeys = new Set<string>()
   private readonly stampAllFn: (xv: Float64Array) => void
@@ -151,6 +150,7 @@ export class SimEngine {
     this.board = {
       size: isBoardSizeId(layout?.board) ? layout.board : 'standard',
       count: isBoardCount(layout?.boardCount) ? layout.boardCount : 1,
+      rows: isBoardRows(layout?.boardRows) ? layout.boardRows : 1,
     }
     this.netlist = buildNetlist(layout)
     for (const w of this.netlist.warnings) this.addIssue('warning', w)
@@ -187,7 +187,7 @@ export class SimEngine {
           continue
         }
         rt.entry = entry
-        if (comp.type === 'power_supply') hasSupply = true
+        if (entry.source) hasSupply = true
 
         const nodes = this.resolvePinNodes(comp, entry)
         if (!nodes) {
@@ -214,8 +214,7 @@ export class SimEngine {
           rt.device = device
           this.devices.push(device)
           this.deviceById.set(comp.id, device)
-          if (device instanceof LedDevice) this.leds.push(device)
-          if (device instanceof PowerSupplyDevice) this.supplies.push(device)
+          if (device.issue) this.watched.push(device)
         } else if (sim.kind === 'chip') {
           const chip = createChip(sim.model, comp)
           if (!chip) {
@@ -241,9 +240,6 @@ export class SimEngine {
     }
 
     if (!hasSupply) this.addIssue('warning', MSG_NO_POWER)
-
-    this.ledReported = new Uint8Array(this.leds.length)
-    this.supplyWarned = new Uint8Array(this.supplies.length)
 
     let linear = true
     for (const d of this.devices) {
@@ -462,28 +458,12 @@ export class SimEngine {
   }
 
   private checkRuntimeIssues(): void {
-    const leds = this.leds
-    for (let i = 0; i < leds.length; i++) {
-      if (this.ledReported[i] === 0 && leds[i].burned) {
-        this.ledReported[i] = 1
-        const led = leds[i]
-        this.addIssue(
-          'error',
-          `LED ${led.comp.id} burned out (current ${Math.round(led.burnCurrentMa)}mA — add a series resistor)`,
-          led.comp.id,
-        )
-      }
-    }
-    const supplies = this.supplies
-    for (let i = 0; i < supplies.length; i++) {
-      if (this.supplyWarned[i] === 0 && Math.abs(supplies[i].current) > 2) {
-        this.supplyWarned[i] = 1
-        this.addIssue(
-          'warning',
-          `supply ${supplies[i].comp.id} current > 2A (possible short circuit)`,
-          supplies[i].comp.id,
-        )
-      }
+    const watched = this.watched
+    for (let i = watched.length - 1; i >= 0; i--) {
+      const issue = watched[i].issue?.()
+      if (!issue) continue
+      this.addIssue(issue.level, issue.message, watched[i].comp.id)
+      watched.splice(i, 1)
     }
   }
 

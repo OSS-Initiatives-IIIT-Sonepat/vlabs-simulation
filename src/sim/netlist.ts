@@ -20,7 +20,7 @@ import {
   parseHole,
   parseTerminalRef,
 } from '../model/breadboard'
-import { getEntry } from '../model/catalog'
+import { getEntry, REFERENCE_NET } from '../model/catalog'
 import type { CatalogEntry } from '../model/catalog'
 
 export interface Netlist {
@@ -154,6 +154,10 @@ export function buildNetlist(layout: CircuitLayout): Netlist {
       if (!holes) continue // engine reports malformed components
       for (const h of holes) if (h) uf.add(netIdForHole(h))
     }
+    if (entry.reference) {
+      const net = pinNetId(comp, entry, holes, entry.pins[0])
+      if (net) uf.union(net, REFERENCE_NET)
+    }
     if (entry.internalBridges) {
       for (const [pa, pb] of entry.internalBridges) {
         const na = pinNetId(comp, entry, holes, pa)
@@ -175,14 +179,19 @@ export function buildNetlist(layout: CircuitLayout): Netlist {
 
   const nets = uf.roots()
 
-  // Ground = net of the first power supply's '-' terminal, else the first
-  // function generator's 'gnd' terminal, else the first net (with a warning).
-  let ground: string | null = null
-  const ps = components.find((c) => c && c.type === 'power_supply')
-  if (ps) ground = uf.find(netIdForTerminal(ps.id, '-'))
+  // Ground = the net of any ground reference part, else the reference terminal
+  // of the best-ranked source (first one wins a tie), else the first net.
+  let ground: string | null = uf.has(REFERENCE_NET) ? uf.find(REFERENCE_NET) : null
   if (!ground) {
-    const fg = components.find((c) => c && c.type === 'function_generator')
-    if (fg) ground = uf.find(netIdForTerminal(fg.id, 'gnd'))
+    let rank = Infinity
+    for (const c of components) {
+      const source = c ? getEntry(c.type)?.source : undefined
+      if (!source || source.rank >= rank) continue
+      const net = staticNetId(`${c.id}:${source.ref}`)
+      if (!net) continue
+      ground = uf.find(net)
+      rank = source.rank
+    }
   }
   if (!ground) {
     ground = nets.length > 0 ? nets[0] : null

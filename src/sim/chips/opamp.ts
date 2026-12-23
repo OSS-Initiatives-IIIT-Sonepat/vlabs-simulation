@@ -39,6 +39,7 @@ import {
   registerChip,
   supplyOf,
   MIN_SUPPLY,
+  OPEN_DRAIN_ROUT,
   PUSH_PULL_ROUT,
   type ChipInstance,
   type ChipStepCtx,
@@ -48,10 +49,6 @@ import {
 const A_OL = 1e5
 /** Slew rate in V/s (0.5 V/µs). */
 const SLEW_RATE = 0.5e6
-/** Output saturates this close to ground (single-supply LM358 reaches ~20mV). */
-const V_OUT_LOW = 0.02
-/** Output saturates this far below VCC. */
-const V_OUT_DROP = 1.2
 /** Smallest output move considered usable for the feedback (secant) estimate. */
 const MIN_DV = 1e-7
 /** Upper clamp for the estimated feedback gain. */
@@ -95,90 +92,127 @@ function readVolt(ctx: ChipStepCtx, pin: string): number {
   return Number.isNaN(v) ? 0 : v
 }
 
-registerChip('lm358', (comp: ComponentInstance): ChipInstance => {
-  const mkUnit = (n: 1 | 2): OpUnit => ({
-    out: `OUT${n}`,
-    inp: `IN${n}+`,
-    inm: `IN${n}-`,
-    vout: V_OUT_LOW,
-    prevVout: V_OUT_LOW,
-    prevVm: NaN,
-    h: 0,
-    hSlow: 0,
-    histVout: new Array<number>(SLOW_LAG).fill(V_OUT_LOW),
-    histVm: new Array<number>(SLOW_LAG).fill(0),
-    histIdx: 0,
-    histFill: 0,
-    delta: 1,
-    lastSign: 0,
+interface OpAmpPart {
+  /** unit numbers as they appear in the pin names; '' for a single op-amp */
+  units: string[]
+  positive: string
+  negative: string
+  /** the output stops this far below the positive rail (V) */
+  dropHigh: number
+  /** …and this far above the negative rail (V) */
+  dropLow: number
+}
+
+function defineOpAmp(model: string, part: OpAmpPart): void {
+  registerChip(model, (comp: ComponentInstance): ChipInstance => {
+    const V_OUT_LOW = part.dropLow
+    const mkUnit = (n: string): OpUnit => ({
+      out: `OUT${n}`,
+      inp: `IN${n}+`,
+      inm: `IN${n}-`,
+      vout: V_OUT_LOW,
+      prevVout: V_OUT_LOW,
+      prevVm: NaN,
+      h: 0,
+      hSlow: 0,
+      histVout: new Array<number>(SLOW_LAG).fill(V_OUT_LOW),
+      histVm: new Array<number>(SLOW_LAG).fill(0),
+      histIdx: 0,
+      histFill: 0,
+      delta: 1,
+      lastSign: 0,
+    })
+    const units: OpUnit[] = part.units.map(mkUnit)
+    const levels: Record<string, boolean> = {}
+    return {
+      comp,
+      step(ctx: ChipStepCtx): void {
+        const vp = supplyOf(ctx, part.positive)
+        const vn = supplyOf(ctx, part.negative)
+        if (vp - vn < MIN_SUPPLY) {
+          for (const u of units) ctx.drivePin(u.out, null)
+          return
+        }
+        const lo = vn + part.dropLow
+        const hi = Math.max(vp - part.dropHigh, lo)
+        const slewMax = SLEW_RATE * ctx.dt
+        for (const u of units) {
+          const vPlus = readVolt(ctx, u.inp)
+          const vm = readVolt(ctx, u.inm)
+          // Re-estimate the external feedback gain from how V− responded to
+          // our previous output move (secant), low-pass filtered because V−
+          // also moves when other circuit nodes change. Keep the old estimate
+          // when the output barely moved (no information).
+          const dvo = u.vout - u.prevVout
+          if (!Number.isNaN(u.prevVm) && Math.abs(dvo) > MIN_DV) {
+            const raw = (vm - u.prevVm) / dvo
+            const est = raw > 0 ? Math.min(raw, H_MAX) : 0
+            u.h += H_MIX * (est - u.h)
+          }
+          // Slow secant over a SLOW_LAG-step baseline: lagged (RC-filtered)
+          // feedback barely responds within one step but shows up here.
+          if (u.histFill >= SLOW_LAG) {
+            const oldVout = u.histVout[u.histIdx]
+            const oldVm = u.histVm[u.histIdx]
+            const dvoS = u.vout - oldVout
+            if (Math.abs(dvoS) > MIN_DV) {
+              const raw = (vm - oldVm) / dvoS
+              u.hSlow = raw > 0 ? Math.min(raw, H_MAX) : 0
+            }
+          }
+          u.histVout[u.histIdx] = u.vout
+          u.histVm[u.histIdx] = vm
+          u.histIdx = (u.histIdx + 1) % SLOW_LAG
+          if (u.histFill < SLOW_LAG) u.histFill++
+          const h = Math.max(u.h, u.hSlow)
+          // Closed-loop fixed point of x = A·(vp − vm − h·(x − vout));
+          // h = 0 reduces this to the open-loop target A·(vp − vm).
+          const x = (A_OL * (vPlus - vm) + A_OL * h * u.vout) / (1 + A_OL * h)
+          const target = Math.min(Math.max(x, lo), hi)
+          const err = target - u.vout
+          // Adaptive anti-oscillation bound on top of the slew limit.
+          const sign = err > 0 ? 1 : err < 0 ? -1 : 0
+          if (sign !== 0) {
+            if (u.lastSign !== 0 && sign !== u.lastSign) {
+              u.delta = Math.max(u.delta * DELTA_SHRINK, DELTA_MIN)
+            } else {
+              u.delta = Math.min(u.delta * DELTA_GROW, slewMax)
+            }
+            u.lastSign = sign
+          }
+          const move = sign * Math.min(Math.abs(err), u.delta, slewMax)
+          u.prevVout = u.vout
+          u.prevVm = vm
+          u.vout = Math.min(Math.max(u.vout + move, lo), hi)
+          ctx.drivePin(u.out, { v: u.vout, rout: PUSH_PULL_ROUT })
+          levels[u.out] = u.vout > 0.5 * (vp + vn)
+        }
+      },
+      outputs(): Record<string, boolean> {
+        return { ...levels }
+      },
+    }
   })
-  const units: OpUnit[] = [mkUnit(1), mkUnit(2)]
+}
+
+defineOpAmp('lm358', { units: ['1', '2'], positive: 'VCC', negative: 'GND', dropHigh: 1.2, dropLow: 0.02 })
+defineOpAmp('lm324', { units: ['1', '2', '3', '4'], positive: 'VCC', negative: 'GND', dropHigh: 1.2, dropLow: 0.02 })
+defineOpAmp('lm741', { units: [''], positive: 'V+', negative: 'V-', dropHigh: 1.5, dropLow: 1.5 })
+
+/** Open-collector comparator: pulls low when IN+ < IN−, floats otherwise. */
+registerChip('lm393', (comp: ComponentInstance): ChipInstance => {
   const levels: Record<string, boolean> = {}
   return {
     comp,
     step(ctx: ChipStepCtx): void {
-      const vcc = supplyOf(ctx, 'VCC')
-      if (vcc < MIN_SUPPLY) {
-        for (const u of units) ctx.drivePin(u.out, null)
-        return
-      }
-      const lo = V_OUT_LOW
-      const hi = Math.max(vcc - V_OUT_DROP, lo)
-      const slewMax = SLEW_RATE * ctx.dt
-      for (const u of units) {
-        const vp = readVolt(ctx, u.inp)
-        const vm = readVolt(ctx, u.inm)
-        // Re-estimate the external feedback gain from how V− responded to
-        // our previous output move (secant), low-pass filtered because V−
-        // also moves when other circuit nodes change. Keep the old estimate
-        // when the output barely moved (no information).
-        const dvo = u.vout - u.prevVout
-        if (!Number.isNaN(u.prevVm) && Math.abs(dvo) > MIN_DV) {
-          const raw = (vm - u.prevVm) / dvo
-          const est = raw > 0 ? Math.min(raw, H_MAX) : 0
-          u.h += H_MIX * (est - u.h)
-        }
-        // Slow secant over a SLOW_LAG-step baseline: lagged (RC-filtered)
-        // feedback barely responds within one step but shows up here.
-        if (u.histFill >= SLOW_LAG) {
-          const oldVout = u.histVout[u.histIdx]
-          const oldVm = u.histVm[u.histIdx]
-          const dvoS = u.vout - oldVout
-          if (Math.abs(dvoS) > MIN_DV) {
-            const raw = (vm - oldVm) / dvoS
-            u.hSlow = raw > 0 ? Math.min(raw, H_MAX) : 0
-          }
-        }
-        u.histVout[u.histIdx] = u.vout
-        u.histVm[u.histIdx] = vm
-        u.histIdx = (u.histIdx + 1) % SLOW_LAG
-        if (u.histFill < SLOW_LAG) u.histFill++
-        const h = Math.max(u.h, u.hSlow)
-        // Closed-loop fixed point of x = A·(vp − vm − h·(x − vout));
-        // h = 0 reduces this to the open-loop target A·(vp − vm).
-        const x = (A_OL * (vp - vm) + A_OL * h * u.vout) / (1 + A_OL * h)
-        const target = Math.min(Math.max(x, lo), hi)
-        const err = target - u.vout
-        // Adaptive anti-oscillation bound on top of the slew limit.
-        const sign = err > 0 ? 1 : err < 0 ? -1 : 0
-        if (sign !== 0) {
-          if (u.lastSign !== 0 && sign !== u.lastSign) {
-            u.delta = Math.max(u.delta * DELTA_SHRINK, DELTA_MIN)
-          } else {
-            u.delta = Math.min(u.delta * DELTA_GROW, slewMax)
-          }
-          u.lastSign = sign
-        }
-        const move = sign * Math.min(Math.abs(err), u.delta, slewMax)
-        u.prevVout = u.vout
-        u.prevVm = vm
-        u.vout = Math.min(Math.max(u.vout + move, lo), hi)
-        ctx.drivePin(u.out, { v: u.vout, rout: PUSH_PULL_ROUT })
-        levels[u.out] = u.vout > 0.5 * vcc
+      const gnd = readVolt(ctx, 'GND')
+      const powered = supplyOf(ctx, 'VCC') - gnd >= MIN_SUPPLY
+      for (const n of [1, 2]) {
+        const high = readVolt(ctx, `IN${n}+`) > readVolt(ctx, `IN${n}-`)
+        ctx.drivePin(`OUT${n}`, powered && !high ? { v: gnd, rout: OPEN_DRAIN_ROUT } : null)
+        levels[`OUT${n}`] = powered && high
       }
     },
-    outputs(): Record<string, boolean> {
-      return { ...levels }
-    },
+    outputs: () => ({ ...levels }),
   }
 })

@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "name": "VLabs: Bridge rectifier with filter",
+  "description": "230 V AC through a 230:12 transformer and a bridge into 470 µF and 1 kΩ. The peak is 12·√2 less two diode drops, about 15.3 V, and the ammeter in series with the load reads about 15 mA. Remove C1 to see the plain full-wave output.",
+  "components": [
+    {"id":"AC1","type":"ac_source","params":{"voltage":230,"frequency":50}},
+    {"id":"VM1","type":"voltmeter"},
+    {"id":"AM1","type":"ammeter"},
+    {"id":"T1","type":"transformer","holes":["e8","e10","f8","f10"],"params":{"primary":230,"secondary":12}},
+    {"id":"BR1","type":"bridge_rectifier","holes":["g18","g19","g20","g21"]},
+    {"id":"C1","type":"capacitor","holes":["g28","g30"],"params":{"capacitance":0.00047,"polarized":true}},
+    {"id":"RL","type":"resistor","holes":["g36","g40"],"params":{"resistance":1000}},
+    {"id":"GND1","type":"ground_clip","holes":["j40"]},
+    {"id":"CH1","type":"scope_probe","holes":["j36"],"params":{"channel":1}}
+  ],
+  "wires": [
+    {"id":"w1","from":"AC1:L","to":"a8","color":"red"},
+    {"id":"w2","from":"AC1:N","to":"a10","color":"black"},
+    {"id":"w3","from":"j8","to":"j18","color":"yellow"},
+    {"id":"w4","from":"i10","to":"i19","color":"yellow"},
+    {"id":"w5","from":"h20","to":"h28","color":"red"},
+    {"id":"w6","from":"AM1:+","to":"j28","color":"red"},
+    {"id":"w7","from":"AM1:COM","to":"h36","color":"red"},
+    {"id":"w8","from":"h21","to":"h30","color":"black"},
+    {"id":"w9","from":"i30","to":"i40","color":"black"},
+    {"id":"w10","from":"VM1:+","to":"i36","color":"red"},
+    {"id":"w11","from":"VM1:COM","to":"h40","color":"black"}
+  ]
+}

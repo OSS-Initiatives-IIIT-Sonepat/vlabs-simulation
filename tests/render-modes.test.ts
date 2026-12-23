@@ -99,8 +99,8 @@ describe('device auto-select default', () => {
     expect(defaultMode(PHONE)).toBe('performance')
   })
 
-  it('desktop defaults to enhanced', () => {
-    expect(defaultMode(FULL_CAPS)).toBe('enhanced')
+  it('desktop defaults to performance too: effects are opt-in', () => {
+    expect(defaultMode(FULL_CAPS)).toBe('performance')
   })
 
   it('desktop without the enhanced prerequisites falls back to performance', () => {
@@ -121,11 +121,11 @@ describe('resolveMode (persisted override + fallback)', () => {
   })
 
   it('falls back to the device default when unsupported or unknown', () => {
-    expect(resolveMode('studio', NO_FLOAT_LINEAR)).toBe('enhanced')
+    expect(resolveMode('studio', NO_FLOAT_LINEAR)).toBe('performance')
     expect(resolveMode('studio', NO_GL2)).toBe('performance')
-    expect(resolveMode('ultra', FULL_CAPS)).toBe('enhanced')
-    expect(resolveMode('', FULL_CAPS)).toBe('enhanced')
-    expect(resolveMode(null, FULL_CAPS)).toBe('enhanced')
+    expect(resolveMode('ultra', FULL_CAPS)).toBe('performance')
+    expect(resolveMode('', FULL_CAPS)).toBe('performance')
+    expect(resolveMode(null, FULL_CAPS)).toBe('performance')
     expect(resolveMode(undefined, PHONE)).toBe('performance')
   })
 })

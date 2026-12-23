@@ -146,4 +146,45 @@ describe('lab catalog', () => {
     expect(vout).toBeGreaterThan(2.2)
     expect(vout).toBeLessThan(2.8)
   })
+
+  it('the bridge rectifier meters agree with each other and with the peak', () => {
+    const engine = engineOf('bridge-rectifier', 1)
+    const { VM1, AM1 } = engine.telemetry().components
+    expect(VM1.reading!.value).toBeCloseTo(15.3, 0)
+    expect(AM1.reading!.value * 1000).toBeCloseTo(VM1.reading!.value, 1) // 1 kΩ load
+  })
+
+  it('the adder lab adds whatever the switches say', () => {
+    const engine = engineOf('adder-4bit')
+    const sum = () => {
+      const t = engine.telemetry().components
+      return ['S1', 'S2', 'S3', 'S4', 'C4'].reduce(
+        (n, s, i) => n | ((t[`LED_${s}`].ledBrightness ?? 0) > 0.3 ? 1 << i : 0),
+        0,
+      )
+    }
+    expect(sum()).toBe(11)
+    for (const [a, b] of [[0, 0], [15, 15], [9, 7], [3, 12]]) {
+      const bits = (n: number) => [0, 1, 2, 3].map((i) => (n >> i) & 1).join('')
+      engine.setRuntimeParam('SW1', 'on', bits(a) + bits(b))
+      engine.advance(0.005)
+      expect(sum(), `${a}+${b}`).toBe(a + b)
+    }
+  })
+
+  it('the 74161 lab counts one per clock', () => {
+    const engine = engineOf('counter-74161', 0.1)
+    const count = () =>
+      ['QA', 'QB', 'QC', 'QD'].reduce(
+        (n, q, i) => n | ((engine.telemetry().components.U1.outputs![q] ? 1 : 0) << i),
+        0,
+      )
+    engine.setRuntimeParam('CLK', 'frequency', 100)
+    engine.advance(0.05)
+    const start = count()
+    for (let i = 1; i <= 18; i++) {
+      engine.advance(0.01)
+      expect(count()).toBe((start + i) % 16)
+    }
+  })
 })

@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "name": "VLabs: 4-bit synchronous counter",
+  "description": "74161 clocked at 2 Hz from the function generator. Green LEDs show QA-QD from the right, 0 to 15; the red LED is the carry RCO, lit at 15.",
+  "components": [
+    {"id":"PS1","type":"power_supply","params":{"voltage":5}},
+    {"id":"CLK","type":"function_generator","params":{"waveform":"square","frequency":2,"amplitude":2.5,"offset":2.5}},
+    {"id":"U1","type":"sn74161","at":"f14"},
+    {"id":"RQA","type":"resistor","holes":["d48","g48"],"params":{"resistance":330}},
+    {"id":"LED_QA","type":"led","holes":["i48","bot-38"],"params":{"color":"green"}},
+    {"id":"RQB","type":"resistor","holes":["d45","g45"],"params":{"resistance":330}},
+    {"id":"LED_QB","type":"led","holes":["i45","bot-35"],"params":{"color":"green"}},
+    {"id":"RQC","type":"resistor","holes":["d42","g42"],"params":{"resistance":330}},
+    {"id":"LED_QC","type":"led","holes":["i42","bot-33"],"params":{"color":"green"}},
+    {"id":"RQD","type":"resistor","holes":["d39","g39"],"params":{"resistance":330}},
+    {"id":"LED_QD","type":"led","holes":["i39","bot-30"],"params":{"color":"green"}},
+    {"id":"RRCO","type":"resistor","holes":["d36","g36"],"params":{"resistance":330}},
+    {"id":"LED_RCO","type":"led","holes":["i36","bot-28"],"params":{"color":"red"}}
+  ],
+  "wires": [
+    {"id":"w1","from":"PS1:+","to":"top+0","color":"red"},
+    {"id":"w2","from":"PS1:-","to":"top-0","color":"black"},
+    {"id":"w3","from":"top+49","to":"bot+49","color":"red"},
+    {"id":"w4","from":"top-49","to":"bot-49","color":"black"},
+    {"id":"w5","from":"CLK:out","to":"g15","color":"yellow"},
+    {"id":"w6","from":"CLK:gnd","to":"bot-3","color":"black"},
+    {"id":"w7","from":"g14","to":"bot+10","color":"red"},
+    {"id":"w8","from":"g20","to":"bot+15","color":"red"},
+    {"id":"w9","from":"a14","to":"top+10","color":"red"},
+    {"id":"w10","from":"a20","to":"top+15","color":"red"},
+    {"id":"w11","from":"a21","to":"top+16","color":"red"},
+    {"id":"w12","from":"g21","to":"bot-16","color":"black"},
+    {"id":"w13","from":"a16","to":"b48","color":"green"},
+    {"id":"w14","from":"a17","to":"b45","color":"green"},
+    {"id":"w15","from":"a18","to":"b42","color":"green"},
+    {"id":"w16","from":"a19","to":"b39","color":"green"},
+    {"id":"w17","from":"a15","to":"b36","color":"green"}
+  ]
+}

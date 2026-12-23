@@ -283,6 +283,23 @@ export interface ComponentTelemetry {
   angle?: number
   /** DC motor shaft speed, rad/s */
   speed?: number
+  /** What a meter displays: the value in base units, and the text on its screen */
+  reading?: { value: number; unit: string; text: string }
+  /** What an oscilloscope screen shows: one triggered sweep, ten divisions wide */
+  trace?: ScopeTrace
+}
+
+export interface ScopeTrace {
+  /** volts at evenly spaced instants, left edge to right edge */
+  v: number[]
+  /** seconds per division (ten divisions across) */
+  timePerDiv: number
+  min: number
+  max: number
+  vpp: number
+  mean: number
+  /** null when the signal does not repeat inside the captured time */
+  frequency: number | null
 }
 
 export interface SimIssue {
