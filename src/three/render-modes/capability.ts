@@ -28,13 +28,13 @@ export const RENDER_MODES: Record<RenderModeId, RenderModeMeta> = {
   performance: {
     id: 'performance',
     label: 'Performance',
-    description: 'Fastest. The classic raster pipeline — best battery life and the default on phones.',
+    description: 'Fastest, and the default. Realistic materials and shadows with fixed lighting that does not change with the camera.',
     badge: 'fast',
   },
   enhanced: {
     id: 'enhanced',
     label: 'Enhanced',
-    description: 'Studio HDRI lighting, ambient occlusion, subtle bloom and anti-aliasing. The desktop default.',
+    description: 'Studio HDRI lighting, ambient occlusion, subtle bloom and live reflections. Needs a strong graphics card.',
     badge: 'balanced',
   },
   studio: {
@@ -86,10 +86,12 @@ export function supportedModes(caps: RenderCaps): RenderModeId[] {
   return RENDER_MODE_IDS.filter((m) => supportsMode(m, caps))
 }
 
-/** Device auto-select default: phone → performance, desktop → enhanced. */
-export function defaultMode(caps: RenderCaps): RenderModeId {
-  if (isPhoneLike(caps)) return 'performance'
-  return supportsMode('enhanced', caps) ? 'enhanced' : 'performance'
+/**
+ * Every device starts in Performance: one plain draw, smooth on integrated
+ * GPUs. The heavier modes are a choice, not a default.
+ */
+export function defaultMode(_caps: RenderCaps): RenderModeId {
+  return 'performance'
 }
 
 /**

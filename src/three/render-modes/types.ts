@@ -13,6 +13,8 @@ export interface RenderContext {
   scene: THREE.Scene
   camera: THREE.PerspectiveCamera
   caps: RenderCaps
+  /** Ask the host to draw again (it only draws when something changed). */
+  requestFrame(): void
 }
 
 /** Studio convergence progress — surfaced to the UI via the 'progress' event. */

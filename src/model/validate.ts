@@ -41,7 +41,7 @@ import {
   spansBoardRows,
   spansSeam,
 } from './breadboard'
-import { CATALOG, CatalogEntry, ParamDef } from './catalog'
+import { CATALOG, CatalogEntry, ParamDef, REFERENCE_NET, terminalCount } from './catalog'
 
 export interface ValidationResult {
   ok: boolean
@@ -443,7 +443,7 @@ export function validateLayout(input: unknown): ValidationResult {
         // sit clear of the active rig's board AND of every other instrument
         const slot = offboardSlot++
         if (posOk) {
-          const rect = offboardBodyRect(slot, pos)
+          const rect = offboardBodyRect(slot, pos, terminalCount(raw as unknown as ComponentInstance))
           const ext = boardExtents(config)
           if (rectsOverlap(rect, ext)) {
             errors.push(
@@ -702,8 +702,8 @@ export function validateLayout(input: unknown): ValidationResult {
   }
 
   // ---- warnings (static electrical checks) ----------------------------------
-  const supplies = [...byId.values()].filter((c) => c.entry.type === 'power_supply')
-  if (supplies.length === 0) {
+  const supplies = [...byId.values()].filter((c) => c.entry.source?.dc)
+  if (![...byId.values()].some((c) => c.entry.source)) {
     warnings.push(
       'no power_supply in the layout — add one and wire its "+" and "-" terminals to the power rails',
     )
@@ -733,6 +733,8 @@ export function validateLayout(input: unknown): ValidationResult {
       return h ? netIdForHole(h) : null
     }
     for (const vc of byId.values()) {
+      const refNet = vc.entry.reference ? netOfPin(vc, vc.entry.pins[0]) : null
+      if (refNet) uf.union(refNet, REFERENCE_NET)
       for (const [a, b] of vc.entry.internalBridges ?? []) {
         const na = netOfPin(vc, a)
         const nb = netOfPin(vc, b)
@@ -741,8 +743,11 @@ export function validateLayout(input: unknown): ValidationResult {
     }
 
     if (supplies.length > 0) {
-      const plusRoots = new Set(supplies.map((s) => uf.find(netIdForTerminal(s.comp.id, '+'))))
-      const minusRoots = new Set(supplies.map((s) => uf.find(netIdForTerminal(s.comp.id, '-'))))
+      const plusRoots = new Set(supplies.map((s) => uf.find(netIdForTerminal(s.comp.id, s.entry.source!.hot))))
+      const minusRoots = new Set(
+        supplies.map((s) => uf.find(netIdForTerminal(s.comp.id, s.entry.source!.ref))),
+      )
+      minusRoots.add(uf.find(REFERENCE_NET))
       for (const vc of byId.values()) {
         if (vc.entry.sim.kind !== 'chip') continue
         for (let j = 0; j < vc.entry.pins.length; j++) {

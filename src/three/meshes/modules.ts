@@ -120,6 +120,53 @@ export function buildRelay(
   }
 }
 
+/** Laminated iron core with the windings showing on both sides. */
+export function buildTransformer(
+  _comp: ComponentInstance,
+  _entry: CatalogEntry,
+  pins: THREE.Vector3[],
+): BuildResult {
+  const group = new THREE.Group()
+  const b = bounds(pins)
+  const cx = (b.minX + b.maxX) / 2
+  const cz = (b.minZ + b.maxZ) / 2
+  const core = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.9, 1.1), plastic(0x3c4046, 0.8, 0))
+  core.position.set(cx, 1.35, cz)
+  group.add(core)
+  for (const [side, color] of [[-1, 0xb5651d], [1, 0xc98a3a]]) {
+    const coil = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.2, 0.5), plastic(color, 0.45, 0))
+    coil.position.set(cx, 1.35, cz + side * 0.75)
+    group.add(coil)
+  }
+  legsDown(group, pins, 0.45)
+  return { object: group, pinWorld: pins.map((p) => p.clone()) }
+}
+
+/** Black block rectifier with its pin names on top. */
+export function buildBridge(
+  _comp: ComponentInstance,
+  _entry: CatalogEntry,
+  pins: THREE.Vector3[],
+): BuildResult {
+  const group = new THREE.Group()
+  const b = bounds(pins)
+  const cx = (b.minX + b.maxX) / 2
+  const cz = (b.minZ + b.maxZ) / 2
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(Math.max(b.maxX - b.minX, 1.6) + 0.5, 0.8, 0.9),
+    plastic(0x17181b, 0.5),
+  )
+  body.position.set(cx, 0.8, cz)
+  group.add(body)
+  const label = topLabel('~  ~  +  −', 1.8, 0.45)
+  if (label) {
+    label.position.set(cx, 1.21, cz)
+    group.add(label)
+  }
+  legsDown(group, pins, 0.45)
+  return { object: group, pinWorld: pins.map((p) => p.clone()) }
+}
+
 export function buildMotor(
   _comp: ComponentInstance,
   _entry: CatalogEntry,

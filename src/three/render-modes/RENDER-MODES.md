@@ -37,15 +37,15 @@ the overlays through the composer's RenderPass and must NOT be composited
 again (double-draw would brighten the transparent FX).
 
 UI picker data: `RENDER_MODES` metadata + `modes.supported` (capability-aware
-list) from `capability.ts`. Default mode: phone (coarse pointer) →
-`performance`, desktop → `enhanced`; a persisted, *supported* user override
+list) from `capability.ts`. Default mode: `performance` on every
+device; a persisted, *supported* user override
 in `localStorage['bb.renderMode']` wins over the device default.
 
 ## The three modes
 
 | | pipeline | cost |
 |---|---|---|
-| **Performance** | the untouched scene.ts raster path (RoomEnvironment IBL, one 2048 shadow map) | zero added |
+| **Performance** | one direct draw in the fixed look: no environment map, highlights that do not move with the camera (`internal/fixed-look.ts`), one 2048 shadow map drawn only when parts move | zero added |
 | **Enhanced** | HDRI IBL + EffectComposer: RenderPass → SAO → UnrealBloom (threshold 1.0 — only HDR emitters bloom: LED glows, hot speculars) → OutputPass (ACES + sRGB once) → SMAA; key shadow map 4096 on desktop (still ONE on-demand map, restored on leaving the mode). SAO runs at **½ resolution** (AO is low-frequency; pixel-unit params rescaled so the world-space footprint is identical, linear-filtered composite = free bilinear upsample) and its normal/depth pre-pass **skips a cached list** of meshes that cannot affect the AO term (transparent/non-depth-writing materials + sub-`SAO_PREPASS_MIN_RADIUS` meshes — wire caps, tip pins, band rings); the cache re-collects on `invalidate()` | ~3 fullscreen passes |
 | **Studio** | three-gpu-pathtracer progressive path tracing of the SAME scene graph; converges while idle (`progress` events carry samples/pixel), drops to Enhanced raster during camera motion / BVH builds, re-converges when still; internal resolution = device base (full desktop, 0.75× phone) **clamped by `STUDIO_PIXEL_BUDGET` (~2.6 MP)** — a 5.2 MP retina canvas traces at ~0.71× instead of crashing the GPU process; tiling sized so one per-rAF tile burst fits `STUDIO_TILE_PIXEL_BUDGET`, with a finer restart ladder (`studioRestartTiles`) for the first samples after every accumulation reset; BVH rebuilds only on `invalidate()`, on a Web Worker when available | GPU-bound while converging, then holds the still |
 

@@ -12,7 +12,7 @@
   height: 100dvh;
   width: 100dvw;
   overflow: hidden;
-  background: #f7f6f3;
+  background: #ffffff;
   color: var(--label);
   font-family: var(--lg-font);
   overscroll-behavior: none;

@@ -20,6 +20,9 @@ import halfWaveFilter from '../../examples/labs/half-wave-filter.json'
 import bjtSwitch from '../../examples/labs/bjt-switch.json'
 import nandGate from '../../examples/labs/nand-gate.json'
 import follower from '../../examples/labs/op-amp-follower.json'
+import bridgeRectifier from '../../examples/labs/bridge-rectifier.json'
+import adder from '../../examples/labs/adder-4bit.json'
+import counter from '../../examples/labs/counter-74161.json'
 
 export type VlabsLabId =
   | 'ohms-law'
@@ -35,6 +38,9 @@ export type VlabsLabId =
   | 'bjt-switch'
   | 'nand-gate'
   | 'op-amp-follower'
+  | 'bridge-rectifier'
+  | 'adder-4bit'
+  | 'counter-74161'
 
 type LabEntry = {
   title: string
@@ -59,6 +65,9 @@ const LABS: Record<VlabsLabId, LabEntry> = {
   'bjt-switch': { title: 'VLabs: Transistor switch', native: bjtSwitch as unknown as CircuitLayout },
   'nand-gate': { title: 'VLabs: NAND gate', native: nandGate as unknown as CircuitLayout },
   'op-amp-follower': { title: 'VLabs: Op-amp follower', native: follower as unknown as CircuitLayout },
+  'bridge-rectifier': { title: 'VLabs: Bridge rectifier with filter', native: bridgeRectifier as unknown as CircuitLayout },
+  'adder-4bit': { title: 'VLabs: 4-bit adder', native: adder as unknown as CircuitLayout },
+  'counter-74161': { title: 'VLabs: 4-bit synchronous counter', native: counter as unknown as CircuitLayout },
 }
 
 export function listVlabsLabs(): { id: VlabsLabId; title: string }[] {

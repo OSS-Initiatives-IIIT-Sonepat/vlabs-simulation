@@ -16,19 +16,30 @@
  */
 
 import type { ComponentInstance, ComponentTelemetry, ParamValue } from '../model/types'
-import type { CatalogEntry } from '../model/catalog'
-import { paramOf } from '../model/catalog'
+import { switchLabels, type CatalogEntry } from '../model/catalog'
+import { BJT_MODELS, DIODE_MODELS, MOSFET_MODELS, modelOf } from '../model/device-models'
+import {
+  BaseDevice,
+  G_OFF,
+  G_ON,
+  VT,
+  asBool,
+  asNumber,
+  asString,
+  clampResistance,
+  expSafe,
+  expSafeDeriv,
+  registerDevice,
+  vAt,
+  type DeviceIssue,
+} from './device-api'
 import { pnLimit } from './mna'
 import type { StampContext } from './mna'
 
+export { VT, G_ON, G_OFF }
+
 // ------------------------------------------------------------- constants
 
-/** Thermal voltage kT/q at room temperature (V). */
-export const VT = 0.025852
-/** Closed-switch conductance (S). */
-export const G_ON = 20
-/** Open-switch conductance (S). */
-export const G_OFF = 1e-9
 /** LED forward voltage at 10mA, per color (V). */
 export const LED_VF: Record<string, number> = {
   red: 1.8,
@@ -43,87 +54,6 @@ export const LED_FULL_CURRENT = 0.01
 export const LED_BURN_CURRENT = 0.03
 /** How long the over-current must be sustained to burn the LED (s). */
 export const LED_BURN_TIME = 1e-3
-
-const EXP_CAP = 80
-const EXP_CAP_E = Math.exp(EXP_CAP)
-
-/** exp() with a linear continuation above EXP_CAP, so it never overflows. */
-function expSafe(u: number): number {
-  return u <= EXP_CAP ? Math.exp(u) : EXP_CAP_E * (1 + (u - EXP_CAP))
-}
-/** d/du of expSafe. */
-function expSafeDeriv(u: number): number {
-  return u <= EXP_CAP ? Math.exp(u) : EXP_CAP_E
-}
-
-function vAt(x: Float64Array, node: number): number {
-  return node >= 0 ? x[node] : 0
-}
-
-function clampResistance(r: number): number {
-  if (!Number.isFinite(r)) return 1000
-  return Math.min(Math.max(r, 1e-3), 1e12)
-}
-
-function asNumber(v: ParamValue | undefined, fallback: number): number {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : fallback
-  if (typeof v === 'string') {
-    const n = parseFloat(v)
-    return Number.isFinite(n) ? n : fallback
-  }
-  if (typeof v === 'boolean') return v ? 1 : 0
-  return fallback
-}
-
-function asString(v: ParamValue | undefined, fallback: string): string {
-  return typeof v === 'string' ? v : fallback
-}
-
-function asBool(v: ParamValue | undefined, fallback: boolean): boolean {
-  if (typeof v === 'boolean') return v
-  if (typeof v === 'number') return v !== 0
-  if (typeof v === 'string') return v === 'true' || v === '1' || v === 'on'
-  return fallback
-}
-
-// ------------------------------------------------------------- interface
-
-export interface AnalogDevice {
-  readonly comp: ComponentInstance
-  /** true → the engine runs the Newton-Raphson loop */
-  readonly nonlinear: boolean
-  beginStep(time: number, dt: number): void
-  stamp(ctx: StampContext, x: Float64Array): void
-  endStep(x: Float64Array): void
-  setRuntimeParam(key: string, value: ParamValue): void
-  fillTelemetry(t: ComponentTelemetry): void
-}
-
-abstract class BaseDevice implements AnalogDevice {
-  readonly nonlinear: boolean = false
-
-  constructor(
-    readonly comp: ComponentInstance,
-    protected readonly entry: CatalogEntry,
-    protected readonly nodes: number[],
-  ) {}
-
-  protected num(key: string, fallback: number): number {
-    return asNumber(paramOf(this.comp.params, this.entry, key), fallback)
-  }
-  protected str(key: string, fallback: string): string {
-    return asString(paramOf(this.comp.params, this.entry, key), fallback)
-  }
-  protected bool(key: string, fallback: boolean): boolean {
-    return asBool(paramOf(this.comp.params, this.entry, key), fallback)
-  }
-
-  beginStep(_time: number, _dt: number): void {}
-  abstract stamp(ctx: StampContext, x: Float64Array): void
-  endStep(_x: Float64Array): void {}
-  setRuntimeParam(_key: string, _value: ParamValue): void {}
-  fillTelemetry(_t: ComponentTelemetry): void {}
-}
 
 // -------------------------------------------------------------- passives
 
@@ -156,9 +86,42 @@ class ResistorDevice extends BaseDevice {
   }
 }
 
+/**
+ * How a capacitor or an inductor remembers its past: the derivative of its
+ * state y (volts or amps) at the new time is `now·y − past`. Two past values
+ * make it second order (BDF2), so a resonant circuit keeps its Q; the first
+ * step, and one much longer than the last, use one (backward Euler).
+ */
+class History {
+  y = 0
+  now = 0
+  past = 0
+  private older = 0
+  private lastDt = 0
+  private dt = 0
+
+  begin(dt: number): void {
+    const w = this.lastDt > 0 ? dt / this.lastDt : Infinity
+    this.dt = dt
+    if (w > 2) {
+      this.now = 1 / dt
+      this.past = this.y / dt
+    } else {
+      this.now = (1 + 2 * w) / (1 + w) / dt
+      this.past = ((1 + w) * this.y - ((w * w) / (1 + w)) * this.older) / dt
+    }
+  }
+
+  end(y: number): void {
+    this.older = this.y
+    this.y = y
+    this.lastDt = this.dt
+  }
+}
+
 class CapacitorDevice extends BaseDevice {
   private c: number
-  private vPrev = 0
+  private readonly v = new History()
   private geq = 0
   private ieq = 0
   private i = 0
@@ -169,9 +132,10 @@ class CapacitorDevice extends BaseDevice {
   }
 
   beginStep(_time: number, dt: number): void {
-    // backward Euler companion: i = C/dt·v − C/dt·vPrev
-    this.geq = this.c / dt
-    this.ieq = this.geq * this.vPrev
+    // companion model of i = C·dv/dt
+    this.v.begin(dt)
+    this.geq = this.c * this.v.now
+    this.ieq = this.c * this.v.past
   }
 
   stamp(ctx: StampContext): void {
@@ -184,8 +148,8 @@ class CapacitorDevice extends BaseDevice {
 
   endStep(x: Float64Array): void {
     const v = vAt(x, this.nodes[0]) - vAt(x, this.nodes[1])
-    this.i = this.geq * (v - this.vPrev)
-    this.vPrev = v
+    this.i = this.geq * v - this.ieq
+    this.v.end(v)
   }
 
   setRuntimeParam(key: string, value: ParamValue): void {
@@ -199,8 +163,9 @@ class CapacitorDevice extends BaseDevice {
 
 class InductorDevice extends BaseDevice {
   private l: number
-  private iPrev = 0
+  private readonly i = new History()
   private geq = 0
+  private ieq = 0
 
   constructor(comp: ComponentInstance, entry: CatalogEntry, nodes: number[]) {
     super(comp, entry, nodes)
@@ -208,8 +173,10 @@ class InductorDevice extends BaseDevice {
   }
 
   beginStep(_time: number, dt: number): void {
-    // backward Euler companion: i(n+1) = i(n) + dt/L·v(n+1)
-    this.geq = dt / this.l
+    // companion model of v = L·di/dt
+    this.i.begin(dt)
+    this.geq = 1 / (this.l * this.i.now)
+    this.ieq = this.i.past / this.i.now
   }
 
   stamp(ctx: StampContext): void {
@@ -217,13 +184,13 @@ class InductorDevice extends BaseDevice {
     const b = this.nodes[1]
     ctx.addConductance(a, b, this.geq)
     // constant part of the branch current flows a→b
-    ctx.addCurrent(a, -this.iPrev)
-    ctx.addCurrent(b, this.iPrev)
+    ctx.addCurrent(a, -this.ieq)
+    ctx.addCurrent(b, this.ieq)
   }
 
   endStep(x: Float64Array): void {
     const v = vAt(x, this.nodes[0]) - vAt(x, this.nodes[1])
-    this.iPrev += this.geq * v
+    this.i.end(this.geq * v + this.ieq)
   }
 
   setRuntimeParam(key: string, value: ParamValue): void {
@@ -231,7 +198,7 @@ class InductorDevice extends BaseDevice {
   }
 
   fillTelemetry(t: ComponentTelemetry): void {
-    t.current = this.iPrev
+    t.current = this.i.y
   }
 }
 
@@ -294,77 +261,53 @@ class PhotoresistorDevice extends BaseDevice {
 
 // -------------------------------------------------------- semiconductors
 
+/** Largest climb of the breakdown voltage past the knee per NR iteration (V). */
+const KNEE_STEP = 0.1
+/** Breakdown thermal voltage: sets how sharp the knee is. */
+const BREAKDOWN_NVT = 0.02
+/** Chosen so about 20 mA flows ~50 mV past the breakdown voltage. */
+const BREAKDOWN_IS = 1.8e-3
+
+/** A forward junction, plus the reverse breakdown knee at `vbr`. */
 class DiodeDevice extends BaseDevice {
   readonly nonlinear: boolean = true
   /** saturation current (A) — LEDs override per color */
-  protected isat = 1e-12
-  /**
-   * n·Vt (V) — silicon diode n=1.2 (with Is=1e-12 this puts Vf at ~0.66V @
-   * 1mA / ~0.69V @ 5mA, matching a real 1N4148), LEDs n=2.
-   */
-  protected nVt = 1.2 * VT
+  protected isat: number
+  /** n·Vt (V) — LEDs use n=2 */
+  protected nVt: number
+  /** reverse breakdown voltage (V); Infinity = never breaks down */
+  protected vbr: number
   protected vLast = 0
   protected i = 0
   protected v = 0
 
-  stamp(ctx: StampContext, x: Float64Array): void {
-    const a = this.nodes[0]
-    const c = this.nodes[1]
-    const vd = pnLimit(vAt(x, a) - vAt(x, c), this.vLast)
-    this.vLast = vd
-    const u = vd / this.nVt
-    const id = this.isat * (expSafe(u) - 1)
-    const gd = (this.isat * expSafeDeriv(u)) / this.nVt + 1e-12
-    ctx.addConductance(a, c, gd)
-    const ieq = id - gd * vd
-    ctx.addCurrent(a, -ieq)
-    ctx.addCurrent(c, ieq)
-  }
-
-  endStep(x: Float64Array): void {
-    this.v = vAt(x, this.nodes[0]) - vAt(x, this.nodes[1])
-    this.i = this.isat * (expSafe(this.v / this.nVt) - 1)
-  }
-
-  fillTelemetry(t: ComponentTelemetry): void {
-    t.current = this.i
-    t.power = this.i * this.v
-  }
-}
-
-/**
- * Zener: the forward junction of a 1N4148, plus a reverse breakdown knee.
- * `vz` is the voltage where reverse current is still ~0; a few tens of
- * millivolts past that the knee is carrying tens of milliamps (1N4733A
- * territory, Vz ≈ 5.1 V).
- */
-class ZenerDevice extends DiodeDevice {
-  private readonly vz: number
-  /** Breakdown thermal voltage — sets how sharp the knee is. */
-  private static readonly NB = 0.02
-  /** Chosen so about 20 mA flows ~50 mV past vz. */
-  private static readonly ISB = 1.8e-3
-
   constructor(comp: ComponentInstance, entry: CatalogEntry, nodes: number[]) {
     super(comp, entry, nodes)
-    const vz = this.num('vz', 5.1)
-    this.vz = vz >= 1 ? vz : 5.1
+    const m = modelOf(DIODE_MODELS, this.str('model', '1N4148'))
+    this.isat = m.isat
+    this.nVt = m.n * VT
+    this.vbr = m.vbr
   }
 
+  /** Current through the junction and its slope at `vd`. */
   private junction(vd: number): { i: number; g: number } {
     const uf = vd / this.nVt
-    const id = this.isat * (expSafe(uf) - 1)
-    const gd = (this.isat * expSafeDeriv(uf)) / this.nVt
-    const ub = -(vd + this.vz) / ZenerDevice.NB
-    const ib = ZenerDevice.ISB * (expSafe(ub) - 1)
-    const gb = (ZenerDevice.ISB * expSafeDeriv(ub)) / ZenerDevice.NB
-    return { i: id - ib, g: gd + gb + 1e-12 }
+    const i = this.isat * (expSafe(uf) - 1)
+    const g = (this.isat * expSafeDeriv(uf)) / this.nVt + 1e-12
+    if (vd > 0 || this.vbr === Infinity) return { i, g }
+    const ub = -(vd + this.vbr) / BREAKDOWN_NVT
+    return {
+      i: i - BREAKDOWN_IS * expSafe(ub),
+      g: g + (BREAKDOWN_IS * expSafeDeriv(ub)) / BREAKDOWN_NVT,
+    }
   }
 
   stamp(ctx: StampContext, x: Float64Array): void {
     const a = this.nodes[0]
     const c = this.nodes[1]
-    const vd = pnLimit(vAt(x, a) - vAt(x, c), this.vLast, 1)
+    let vd = pnLimit(vAt(x, a) - vAt(x, c), this.vLast)
+    if (this.vbr !== Infinity)
+      vd = -pnLimit(-vd - this.vbr, -this.vLast - this.vbr, KNEE_STEP) - this.vbr
     this.vLast = vd
     const { i, g } = this.junction(vd)
     ctx.addConductance(a, c, g)
@@ -376,6 +319,24 @@ class ZenerDevice extends DiodeDevice {
   endStep(x: Float64Array): void {
     this.v = vAt(x, this.nodes[0]) - vAt(x, this.nodes[1])
     this.i = this.junction(this.v).i
+  }
+
+  fillTelemetry(t: ComponentTelemetry): void {
+    t.current = this.i
+    t.power = this.i * this.v
+  }
+}
+
+/**
+ * Zener: the forward junction of a 1N4148 that breaks down at `vz`. A few
+ * tens of millivolts past it the knee is carrying tens of milliamps (1N4733A
+ * territory, Vz ≈ 5.1 V).
+ */
+class ZenerDevice extends DiodeDevice {
+  constructor(comp: ComponentInstance, entry: CatalogEntry, nodes: number[]) {
+    super(comp, entry, nodes)
+    const vz = this.num('vz', 5.1)
+    this.vbr = vz >= 1 ? vz : 5.1
   }
 }
 
@@ -392,6 +353,7 @@ export class LedDevice extends DiodeDevice {
     const color = this.str('color', 'red')
     const vf = LED_VF[color] ?? LED_VF.red
     this.nVt = 2 * VT // n = 2
+    this.vbr = Infinity
     // choose Is so that V(10mA) = the color's forward voltage
     this.isat = LED_FULL_CURRENT / (expSafe(vf / this.nVt) - 1)
   }
@@ -417,6 +379,14 @@ export class LedDevice extends DiodeDevice {
     this.brightness = this.burned ? 0 : Math.min(Math.max(this.i / LED_FULL_CURRENT, 0), 1)
   }
 
+  issue(): DeviceIssue | null {
+    if (!this.burned) return null
+    return {
+      level: 'error',
+      message: `LED ${this.comp.id} burned out (current ${Math.round(this.burnCurrentMa)}mA — add a series resistor)`,
+    }
+  }
+
   fillTelemetry(t: ComponentTelemetry): void {
     super.fillTelemetry(t)
     t.ledBrightness = this.brightness
@@ -424,20 +394,32 @@ export class LedDevice extends DiodeDevice {
   }
 }
 
-/** Ebers-Moll BJT (transport form), βF = 150. Pins: [emitter, base, collector]. */
-class BjtDevice extends BaseDevice {
+/** Ebers-Moll BJT (transport form). Pins: [emitter, base, collector]. */
+abstract class BjtDevice extends BaseDevice {
   readonly nonlinear: boolean = true
-  private static readonly IS = 1e-14
-  private static readonly BF = 150
-  private static readonly BR = 3
-  private readonly sgn: number // +1 npn, -1 pnp
+  private readonly is: number
+  private readonly bf: number
+  private readonly br: number
+  /** 1 / Early voltage; 0 = the collector current ignores vCE */
+  private readonly early: number
   private vbeLast = 0
   private vbcLast = 0
   private iC = 0
 
-  constructor(comp: ComponentInstance, entry: CatalogEntry, nodes: number[], pnp: boolean) {
+  constructor(comp: ComponentInstance, entry: CatalogEntry, nodes: number[], private readonly sgn: 1 | -1) {
     super(comp, entry, nodes)
-    this.sgn = pnp ? -1 : 1
+    const name = this.str('model', '')
+    const m = modelOf(BJT_MODELS, name)
+    this.is = m.is
+    this.br = m.br
+    this.bf = name === 'custom' ? Math.max(this.num('gain', m.bf), 1) : m.bf
+    const va = name === 'custom' ? this.num('early', 0) : 0
+    this.early = va > 0 ? 1 / va : 0
+  }
+
+  /** Base-width modulation factor and its slope, for the reverse voltage across B-C. */
+  private widthFactor(u2: number): [number, number] {
+    return u2 < 0 ? [1 - u2 * this.early, -this.early] : [1, 0]
   }
 
   stamp(ctx: StampContext, x: Float64Array): void {
@@ -455,9 +437,9 @@ class BjtDevice extends BaseDevice {
     this.vbeLast = u1
     this.vbcLast = u2
 
-    const IS = BjtDevice.IS
-    const BF = BjtDevice.BF
-    const BR = BjtDevice.BR
+    const IS = this.is
+    const BF = this.bf
+    const BR = this.br
     const e1 = u1 / VT
     const e2 = u2 / VT
     const f1 = IS * (expSafe(e1) - 1)
@@ -467,11 +449,12 @@ class BjtDevice extends BaseDevice {
 
     const kr = 1 + 1 / BR
     // npn-oriented terminal currents (into the terminal)
-    const IC0 = f1 - f2 * kr
+    const [w, dw] = this.widthFactor(u2)
+    const IC0 = f1 * w - f2 * kr
     const IB0 = f1 / BF + f2 / BR
     // partials wrt the effective junction voltages
-    const dIC1 = g1
-    const dIC2 = -g2 * kr
+    const dIC1 = g1 * w
+    const dIC2 = f1 * dw - g2 * kr
     const dIB1 = g1 / BF
     const dIB2 = g2 / BR
 
@@ -501,9 +484,9 @@ class BjtDevice extends BaseDevice {
     const vE = vAt(x, this.nodes[0])
     const vB = vAt(x, this.nodes[1])
     const vC = vAt(x, this.nodes[2])
-    const f1 = BjtDevice.IS * (expSafe((s * (vB - vE)) / VT) - 1)
-    const f2 = BjtDevice.IS * (expSafe((s * (vB - vC)) / VT) - 1)
-    this.iC = s * (f1 - f2 * (1 + 1 / BjtDevice.BR))
+    const f1 = this.is * (expSafe((s * (vB - vE)) / VT) - 1)
+    const f2 = this.is * (expSafe((s * (vB - vC)) / VT) - 1)
+    this.iC = s * (f1 * this.widthFactor(s * (vB - vC))[0] - f2 * (1 + 1 / this.br))
   }
 
   fillTelemetry(t: ComponentTelemetry): void {
@@ -511,9 +494,22 @@ class BjtDevice extends BaseDevice {
   }
 }
 
+class NpnDevice extends BjtDevice {
+  constructor(comp: ComponentInstance, entry: CatalogEntry, nodes: number[]) {
+    super(comp, entry, nodes, 1)
+  }
+}
+
+class PnpDevice extends BjtDevice {
+  constructor(comp: ComponentInstance, entry: CatalogEntry, nodes: number[]) {
+    super(comp, entry, nodes, -1)
+  }
+}
+
 /**
- * Square-law N-MOSFET (SPICE level 1 with channel-length modulation),
- * Vth = 2V, k = 0.1 A/V², λ = 0.01 /V. Pins: [source, gate, drain].
+ * Square-law MOSFET (SPICE level 1 with channel-length modulation). Pins:
+ * [source, gate, drain]. A P-channel part is the same device with every
+ * voltage and current mirrored (sgn = -1); the conductances do not change.
  *
  * The model is always evaluated in the FIXED source/gate/drain orientation;
  * reverse conduction (vds < 0) uses the device symmetry
@@ -526,28 +522,37 @@ class BjtDevice extends BaseDevice {
  * drain row keeps a realistic output conductance and the linear solve cannot
  * fling the drain arbitrarily far from the operating point.
  */
-class NmosDevice extends BaseDevice {
+abstract class MosfetDevice extends BaseDevice {
   readonly nonlinear: boolean = true
-  private static readonly K = 0.1
-  private static readonly VTH = 2
-  private static readonly LAMBDA = 0.01
+  private readonly k: number
+  private readonly vth: number
+  private readonly lambda: number
   private vgsLast = 0
   private vdsLast = 0
   private iD = 0
 
+  constructor(comp: ComponentInstance, entry: CatalogEntry, nodes: number[], private readonly sgn: 1 | -1) {
+    super(comp, entry, nodes)
+    const name = this.str('model', '')
+    const m = modelOf(MOSFET_MODELS, name)
+    this.k = name === 'custom' ? this.num('transconductance', m.k) : m.k
+    this.lambda = name === 'custom' ? this.num('lambda', m.lambda) : m.lambda
+    this.vth = name === 'custom' ? this.num('threshold', m.vth) : m.vth
+  }
+
   /** Drain current of the symmetric square-law model (telemetry/bookkeeping). */
-  private static current(vgs: number, vds: number): number {
+  private drainCurrent(vgs: number, vds: number): number {
     const reverse = vds < 0
     const fVgs = reverse ? vgs - vds : vgs // gate-to-(effective source)
     const fVds = reverse ? -vds : vds
-    const vov = fVgs - NmosDevice.VTH
+    const vov = fVgs - this.vth
     let id = 0
     if (vov > 0) {
-      const cl = 1 + NmosDevice.LAMBDA * fVds
+      const cl = 1 + this.lambda * fVds
       id =
         fVds < vov
-          ? NmosDevice.K * (vov - 0.5 * fVds) * fVds * cl
-          : 0.5 * NmosDevice.K * vov * vov * cl
+          ? this.k * (vov - 0.5 * fVds) * fVds * cl
+          : 0.5 * this.k * vov * vov * cl
     }
     return reverse ? -id : id
   }
@@ -559,8 +564,8 @@ class NmosDevice extends BaseDevice {
 
     // step-limit the junction voltages in the fixed orientation, so the
     // limiter state always refers to the same node pair
-    const vgs = pnLimit(vAt(x, nG) - vAt(x, nS), this.vgsLast, 1.0)
-    const vds = pnLimit(vAt(x, nD) - vAt(x, nS), this.vdsLast, 1.0)
+    const vgs = pnLimit(this.sgn * (vAt(x, nG) - vAt(x, nS)), this.vgsLast, 1.0)
+    const vds = pnLimit(this.sgn * (vAt(x, nD) - vAt(x, nS)), this.vdsLast, 1.0)
     this.vgsLast = vgs
     this.vdsLast = vds
 
@@ -570,9 +575,9 @@ class NmosDevice extends BaseDevice {
     const fVgs = reverse ? vgs - vds : vgs
     const fVds = reverse ? -vds : vds
 
-    const K = NmosDevice.K
-    const lambda = NmosDevice.LAMBDA
-    const vov = fVgs - NmosDevice.VTH
+    const K = this.k
+    const lambda = this.lambda
+    const vov = fVgs - this.vth
     let fId = 0
     let fGm = 0
     let fGds = 0
@@ -602,7 +607,7 @@ class NmosDevice extends BaseDevice {
     ctx.addElement(nD, nG, dIdVgs)
     ctx.addElement(nD, nD, dIdVds)
     ctx.addElement(nD, nS, -(dIdVgs + dIdVds))
-    const c = id - dIdVgs * vgs - dIdVds * vds
+    const c = this.sgn * (id - dIdVgs * vgs - dIdVds * vds)
     ctx.addCurrent(nD, -c)
     ctx.addElement(nS, nG, -dIdVgs)
     ctx.addElement(nS, nD, -dIdVds)
@@ -614,11 +619,23 @@ class NmosDevice extends BaseDevice {
     const vs = vAt(x, this.nodes[0])
     const vg = vAt(x, this.nodes[1])
     const vd = vAt(x, this.nodes[2])
-    this.iD = NmosDevice.current(vg - vs, vd - vs)
+    this.iD = this.sgn * this.drainCurrent(this.sgn * (vg - vs), this.sgn * (vd - vs))
   }
 
   fillTelemetry(t: ComponentTelemetry): void {
     t.current = this.iD
+  }
+}
+
+class NmosDevice extends MosfetDevice {
+  constructor(comp: ComponentInstance, entry: CatalogEntry, nodes: number[]) {
+    super(comp, entry, nodes, 1)
+  }
+}
+
+class PmosDevice extends MosfetDevice {
+  constructor(comp: ComponentInstance, entry: CatalogEntry, nodes: number[]) {
+    super(comp, entry, nodes, -1)
   }
 }
 
@@ -680,6 +697,21 @@ class DipSwitch8Device extends BaseDevice {
       const closed = this.on.charAt(i) === '1'
       ctx.addConductance(this.nodes[i], this.nodes[15 - i], closed ? G_ON : G_OFF)
     }
+  }
+
+  setRuntimeParam(key: string, value: ParamValue): void {
+    if (key === 'on') this.on = asString(value, this.on)
+  }
+}
+
+/** The input panel of a digital trainer: each terminal is 5 V or 0 V against GND. */
+class LogicSwitchesDevice extends BaseDevice {
+  private readonly count = switchLabels(this.comp.params).length
+  private on = this.str('on', '')
+
+  stamp(ctx: StampContext): void {
+    for (let i = 0; i < this.count; i++)
+      ctx.addNorton(this.nodes[i + 1], this.nodes[0], this.on.charAt(i) === '1' ? 5 : 0, 100)
   }
 
   setRuntimeParam(key: string, value: ParamValue): void {
@@ -752,17 +784,17 @@ class SevenSegmentDevice extends BaseDevice {
 }
 
 class BuzzerDevice extends BaseDevice {
-  private static readonly R = 300
+  private readonly r = clampResistance(this.num('resistance', 300))
   private sounding = false
   private i = 0
 
   stamp(ctx: StampContext): void {
-    ctx.addConductance(this.nodes[0], this.nodes[1], 1 / BuzzerDevice.R)
+    ctx.addConductance(this.nodes[0], this.nodes[1], 1 / this.r)
   }
 
   endStep(x: Float64Array): void {
     const v = vAt(x, this.nodes[0]) - vAt(x, this.nodes[1])
-    this.i = v / BuzzerDevice.R
+    this.i = v / this.r
     this.sounding = Math.abs(v) > 1
   }
 
@@ -775,7 +807,7 @@ class BuzzerDevice extends BaseDevice {
 // ---------------------------------------------------------------- sources
 
 export class PowerSupplyDevice extends BaseDevice {
-  static readonly ROUT = 0.01
+  private readonly rout = clampResistance(this.num('resistance', 0.01))
   private voltage: number
   /** branch current flowing out of the '+' terminal into the circuit (A) */
   current = 0
@@ -786,27 +818,35 @@ export class PowerSupplyDevice extends BaseDevice {
   }
 
   stamp(ctx: StampContext): void {
-    ctx.addNorton(this.nodes[0], this.nodes[1], this.voltage, PowerSupplyDevice.ROUT)
+    ctx.addNorton(this.nodes[0], this.nodes[1], this.voltage, this.rout)
   }
 
   endStep(x: Float64Array): void {
     const v = vAt(x, this.nodes[0]) - vAt(x, this.nodes[1])
-    this.current = (this.voltage - v) / PowerSupplyDevice.ROUT
+    this.current = (this.voltage - v) / this.rout
   }
 
   setRuntimeParam(key: string, value: ParamValue): void {
     if (key === 'voltage') this.voltage = asNumber(value, this.voltage)
   }
 
+  issue(): DeviceIssue | null {
+    if (Math.abs(this.current) <= 2) return null
+    return {
+      level: 'warning',
+      message: `supply ${this.comp.id} current > 2A (possible short circuit)`,
+    }
+  }
+
   fillTelemetry(t: ComponentTelemetry): void {
     t.current = this.current
-    const v = this.voltage - this.current * PowerSupplyDevice.ROUT
+    const v = this.voltage - this.current * this.rout
     t.power = this.current * v
   }
 }
 
 class FunctionGeneratorDevice extends BaseDevice {
-  private static readonly ROUT = 50
+  private readonly rout = clampResistance(this.num('resistance', 50))
   private waveform: string
   private frequency: number
   private amplitude: number
@@ -845,12 +885,12 @@ class FunctionGeneratorDevice extends BaseDevice {
   }
 
   stamp(ctx: StampContext): void {
-    ctx.addNorton(this.nodes[0], this.nodes[1], this.vNow, FunctionGeneratorDevice.ROUT)
+    ctx.addNorton(this.nodes[0], this.nodes[1], this.vNow, this.rout)
   }
 
   endStep(x: Float64Array): void {
     const v = vAt(x, this.nodes[0]) - vAt(x, this.nodes[1])
-    this.i = (this.vNow - v) / FunctionGeneratorDevice.ROUT
+    this.i = (this.vNow - v) / this.rout
   }
 
   setRuntimeParam(key: string, value: ParamValue): void {
@@ -946,22 +986,24 @@ class RgbLedDevice extends BaseDevice {
  * COM–NO; released closes COM–NC.
  */
 class RelayDevice extends BaseDevice {
-  private static readonly R_COIL = 70
+  private readonly rCoil = clampResistance(this.num('coilResistance', 70))
+  private readonly pullIn = this.num('pullIn', 40) / 1000
+  private readonly dropOut = this.num('dropOut', 15) / 1000
   private energized = false
   private iCoil = 0
 
   stamp(ctx: StampContext): void {
-    ctx.addConductance(this.nodes[0], this.nodes[1], 1 / RelayDevice.R_COIL)
+    ctx.addConductance(this.nodes[0], this.nodes[1], 1 / this.rCoil)
     if (this.energized) ctx.addConductance(this.nodes[2], this.nodes[3], G_ON)
     else ctx.addConductance(this.nodes[2], this.nodes[4], G_ON)
   }
 
   endStep(x: Float64Array): void {
     const v = vAt(x, this.nodes[0]) - vAt(x, this.nodes[1])
-    this.iCoil = v / RelayDevice.R_COIL
+    this.iCoil = v / this.rCoil
     const a = Math.abs(this.iCoil)
-    if (!this.energized && a > 0.04) this.energized = true
-    else if (this.energized && a < 0.015) this.energized = false
+    if (!this.energized && a > this.pullIn) this.energized = true
+    else if (this.energized && a < this.dropOut) this.energized = false
   }
 
   fillTelemetry(t: ComponentTelemetry): void {
@@ -975,26 +1017,26 @@ class RelayDevice extends BaseDevice {
  * v = i·R + Ke·ω, torque = Ke·i, J·dω/dt = torque − b·ω.
  */
 class DcMotorDevice extends BaseDevice {
-  private static readonly R = 5.6
-  private static readonly KE = 0.02
+  private readonly r = clampResistance(this.num('resistance', 5.6))
+  private readonly ke = this.num('ke', 0.02)
   private static readonly J = 2e-6
   private static readonly B = 1e-5
   private omega = 0
   private i = 0
 
   beginStep(_time: number, dt: number): void {
-    const torque = DcMotorDevice.KE * this.i
+    const torque = this.ke * this.i
     const domega = (torque - DcMotorDevice.B * this.omega) / DcMotorDevice.J
     this.omega += domega * dt
   }
 
   stamp(ctx: StampContext): void {
-    ctx.addNorton(this.nodes[0], this.nodes[1], DcMotorDevice.KE * this.omega, DcMotorDevice.R)
+    ctx.addNorton(this.nodes[0], this.nodes[1], this.ke * this.omega, this.r)
   }
 
   endStep(x: Float64Array): void {
     const v = vAt(x, this.nodes[0]) - vAt(x, this.nodes[1])
-    this.i = (v - DcMotorDevice.KE * this.omega) / DcMotorDevice.R
+    this.i = (v - this.ke * this.omega) / this.r
   }
 
   fillTelemetry(t: ComponentTelemetry): void {
@@ -1088,65 +1130,30 @@ class NtcDevice extends BaseDevice {
 
 // ---------------------------------------------------------------- factory
 
-/**
- * Instantiate the analog model named `model` (from catalog `sim.model`).
- * `nodes` holds the solver node index of each catalog pin (-1 = ground).
- * Returns null for unknown model names.
- */
-export function createDevice(
-  model: string,
-  comp: ComponentInstance,
-  entry: CatalogEntry,
-  nodes: number[],
-): AnalogDevice | null {
-  switch (model) {
-    case 'resistor':
-      return new ResistorDevice(comp, entry, nodes)
-    case 'capacitor':
-      return new CapacitorDevice(comp, entry, nodes)
-    case 'inductor':
-      return new InductorDevice(comp, entry, nodes)
-    case 'potentiometer':
-      return new PotentiometerDevice(comp, entry, nodes)
-    case 'photoresistor':
-      return new PhotoresistorDevice(comp, entry, nodes)
-    case 'diode':
-      return new DiodeDevice(comp, entry, nodes)
-    case 'zener':
-      return new ZenerDevice(comp, entry, nodes)
-    case 'led':
-      return new LedDevice(comp, entry, nodes)
-    case 'npn':
-      return new BjtDevice(comp, entry, nodes, false)
-    case 'pnp':
-      return new BjtDevice(comp, entry, nodes, true)
-    case 'nmos':
-      return new NmosDevice(comp, entry, nodes)
-    case 'pushbutton':
-      return new PushbuttonDevice(comp, entry, nodes)
-    case 'slide_switch':
-      return new SlideSwitchDevice(comp, entry, nodes)
-    case 'dip_switch_8':
-      return new DipSwitch8Device(comp, entry, nodes)
-    case 'seven_segment':
-      return new SevenSegmentDevice(comp, entry, nodes)
-    case 'buzzer':
-      return new BuzzerDevice(comp, entry, nodes)
-    case 'power_supply':
-      return new PowerSupplyDevice(comp, entry, nodes)
-    case 'function_generator':
-      return new FunctionGeneratorDevice(comp, entry, nodes)
-    case 'rgb_led':
-      return new RgbLedDevice(comp, entry, nodes)
-    case 'relay':
-      return new RelayDevice(comp, entry, nodes)
-    case 'dc_motor':
-      return new DcMotorDevice(comp, entry, nodes)
-    case 'servo':
-      return new ServoDevice(comp, entry, nodes)
-    case 'ntc':
-      return new NtcDevice(comp, entry, nodes)
-    default:
-      return null
-  }
-}
+// -------------------------------------------------------------- registry
+
+registerDevice('resistor', ResistorDevice)
+registerDevice('capacitor', CapacitorDevice)
+registerDevice('inductor', InductorDevice)
+registerDevice('potentiometer', PotentiometerDevice)
+registerDevice('photoresistor', PhotoresistorDevice)
+registerDevice('diode', DiodeDevice)
+registerDevice('zener', ZenerDevice)
+registerDevice('led', LedDevice)
+registerDevice('npn', NpnDevice)
+registerDevice('pnp', PnpDevice)
+registerDevice('nmos', NmosDevice)
+registerDevice('pmos', PmosDevice)
+registerDevice('pushbutton', PushbuttonDevice)
+registerDevice('slide_switch', SlideSwitchDevice)
+registerDevice('dip_switch_8', DipSwitch8Device)
+registerDevice('logic_switches', LogicSwitchesDevice)
+registerDevice('seven_segment', SevenSegmentDevice)
+registerDevice('buzzer', BuzzerDevice)
+registerDevice('power_supply', PowerSupplyDevice)
+registerDevice('function_generator', FunctionGeneratorDevice)
+registerDevice('rgb_led', RgbLedDevice)
+registerDevice('relay', RelayDevice)
+registerDevice('dc_motor', DcMotorDevice)
+registerDevice('servo', ServoDevice)
+registerDevice('ntc', NtcDevice)

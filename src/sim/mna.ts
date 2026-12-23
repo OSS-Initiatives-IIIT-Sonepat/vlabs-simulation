@@ -1,5 +1,5 @@
 /**
- * Dense nodal-analysis solver (Norton-only stamps) for the simulator.
+ * Nodal-analysis solver (Norton-only stamps) for the simulator.
  *
  * The matrix is a pure conductance matrix: every source is stamped as a
  * Norton equivalent (G += 1/rout, I += v/rout). No group-2 voltage-source
@@ -24,16 +24,20 @@ export const NR_TOL = 1e-6
 /** Maximum pn-junction voltage step per NR iteration (V). */
 export const PN_MAX_STEP = 0.5
 
+/** Set by pnLimit; tells the Newton loop its candidate is not a solution yet. */
+let limited = false
+
 /**
- * SPICE-style junction voltage limiting: clamp the change of a junction
- * voltage between NR iterations to ±maxStep so the exponential diode law
- * cannot explode. Returns the limited voltage.
+ * SPICE-style junction voltage limiting: a junction voltage may climb by at
+ * most maxStep per NR iteration (counted from 0 V when it was reverse biased)
+ * so the exponential diode law cannot explode. Falling is always safe.
+ * Returns the limited voltage.
  */
 export function pnLimit(vNew: number, vOld: number, maxStep: number = PN_MAX_STEP): number {
-  const dv = vNew - vOld
-  if (dv > maxStep) return vOld + maxStep
-  if (dv < -maxStep) return vOld - maxStep
-  return vNew
+  const cap = Math.max(vOld, 0) + maxStep
+  if (vNew <= cap) return vNew
+  limited = true
+  return cap
 }
 
 /**
@@ -55,6 +59,18 @@ export interface StampContext {
 
 const SINGULAR_EPS = 1e-13
 
+/** A diagonal pivot smaller than this fraction of its column falls back to dense LU. */
+const PIVOT_REL = 1e-3
+
+/**
+ * Storage is a dense row-major array, but all work is sparse. A breadboard
+ * matrix is mostly zeros (each net touches a handful of parts), so:
+ *   - only slots that have ever been stamped are cleared and compared,
+ *   - elimination follows a minimum-degree order computed once per stamp
+ *     pattern, visiting only entries that can be nonzero.
+ * Pivots stay on the diagonal, which nodal matrices allow. When one is too
+ * small to trust, that factorization alone uses dense partial pivoting.
+ */
 export class MnaSystem implements StampContext {
   readonly nodeCount: number
 
@@ -65,8 +81,21 @@ export class MnaSystem implements StampContext {
   private readonly b: Float64Array // stamped RHS current vector
   private readonly lu: Float64Array // LU factors (in place, unit lower diag)
   private readonly luSrc: Float64Array // copy of the matrix that was factored
-  private readonly perm: Int32Array // row-swap record from partial pivoting
+  private readonly perm: Int32Array // dense fallback: row swaps
+  private readonly work: Float64Array // sparse solve: RHS in elimination order
   private hasFactor = false
+  private denseFactor = false
+
+  // sticky stamp pattern
+  private readonly inPattern: Uint8Array
+  private readonly slots: number[] = []
+  private plannedSlots = -1
+
+  // elimination plan, all in elimination order
+  private readonly order: Int32Array // position → node
+  private links: Int32Array[] = [] // links[k]: later positions coupled to k
+  private fillSlots: Int32Array = new Int32Array(0) // every LU slot in use
+  private slotTo: Int32Array = new Int32Array(0) // slots[i] → its LU slot
 
   constructor(nodeCount: number) {
     const n = Math.max(0, nodeCount | 0)
@@ -77,18 +106,35 @@ export class MnaSystem implements StampContext {
     this.luSrc = new Float64Array(n * n)
     this.perm = new Int32Array(n)
     this.scratch = new Float64Array(n)
+    this.work = new Float64Array(n)
+    this.order = new Int32Array(n)
+    this.inPattern = new Uint8Array(n * n)
+    for (let i = 0; i < n; i++) this.touch(i * n + i)
+  }
+
+  private touch(slot: number): void {
+    if (this.inPattern[slot] === 0) {
+      this.inPattern[slot] = 1
+      this.slots.push(slot)
+    }
   }
 
   /** Reset matrix and RHS for a fresh stamping pass (gmin on the diagonal). */
   beginStamp(): void {
     const n = this.nodeCount
-    this.a.fill(0)
+    const a = this.a
+    const slots = this.slots
+    for (let i = 0; i < slots.length; i++) a[slots[i]] = 0
     this.b.fill(0)
-    for (let i = 0; i < n; i++) this.a[i * n + i] = GMIN
+    for (let i = 0; i < n; i++) a[i * n + i] = GMIN
   }
 
   addElement(row: number, col: number, value: number): void {
-    if (row >= 0 && col >= 0) this.a[row * this.nodeCount + col] += value
+    if (row >= 0 && col >= 0) {
+      const slot = row * this.nodeCount + col
+      this.touch(slot)
+      this.a[slot] += value
+    }
   }
 
   addConductance(a: number, b: number, g: number): void {
@@ -96,8 +142,12 @@ export class MnaSystem implements StampContext {
     if (a >= 0) this.a[a * n + a] += g
     if (b >= 0) this.a[b * n + b] += g
     if (a >= 0 && b >= 0) {
-      this.a[a * n + b] -= g
-      this.a[b * n + a] -= g
+      const ab = a * n + b
+      const ba = b * n + a
+      this.touch(ab)
+      this.touch(ba)
+      this.a[ab] -= g
+      this.a[ba] -= g
     }
   }
 
@@ -113,21 +163,92 @@ export class MnaSystem implements StampContext {
     this.addCurrent(minus, -v * g)
   }
 
+  /** Minimum-degree elimination order + fill pattern for the current slots. */
+  private plan(): void {
+    const n = this.nodeCount
+    const adj: Set<number>[] = Array.from({ length: n }, () => new Set<number>())
+    for (const slot of this.slots) {
+      const r = (slot / n) | 0
+      const c = slot % n
+      if (r !== c) {
+        adj[r].add(c)
+        adj[c].add(r)
+      }
+    }
+    const position = new Int32Array(n).fill(-1)
+    const byNode: number[][] = []
+    for (let k = 0; k < n; k++) {
+      let best = -1
+      for (let i = 0; i < n; i++) {
+        if (position[i] < 0 && (best < 0 || adj[i].size < adj[best].size)) best = i
+      }
+      position[best] = k
+      this.order[k] = best
+      const near = [...adj[best]]
+      byNode.push(near)
+      // eliminating a node couples all of its remaining neighbours
+      for (const u of near) {
+        adj[u].delete(best)
+        for (const v of near) if (u !== v) adj[u].add(v)
+      }
+    }
+    const fill: number[] = []
+    this.links = byNode.map((near, k) => {
+      const list = Int32Array.from(near, (node) => position[node]).sort()
+      fill.push(k * n + k)
+      for (const j of list) fill.push(k * n + j, j * n + k)
+      return list
+    })
+    this.fillSlots = Int32Array.from(fill)
+    this.slotTo = Int32Array.from(
+      this.slots,
+      (slot) => position[(slot / n) | 0] * n + position[slot % n],
+    )
+    this.plannedSlots = this.slots.length
+  }
+
+  /** Sparse LU on the diagonal; false when a pivot is too weak to trust. */
+  private factorSparse(): boolean {
+    const n = this.nodeCount
+    const { a, lu, slots, slotTo, fillSlots, links } = this
+    for (let i = 0; i < fillSlots.length; i++) lu[fillSlots[i]] = 0
+    for (let i = 0; i < slots.length; i++) lu[slotTo[i]] = a[slots[i]]
+    for (let k = 0; k < n; k++) {
+      const list = links[k]
+      const len = list.length
+      const row = k * n
+      const pivot = lu[row + k]
+      const mag = Math.abs(pivot)
+      if (!(mag > SINGULAR_EPS)) return false
+      const inv = 1 / pivot
+      for (let p = 0; p < len; p++) {
+        const target = list[p] * n
+        const below = lu[target + k]
+        if (below === 0) continue
+        if (mag < PIVOT_REL * Math.abs(below)) return false
+        const f = below * inv
+        lu[target + k] = f
+        for (let q = 0; q < len; q++) lu[target + list[q]] -= f * lu[row + list[q]]
+      }
+    }
+    return true
+  }
+
   /**
-   * Factor the stamped matrix with LU + partial pivoting, unless it is
-   * bit-identical to the last factored matrix (then the old factorization is
-   * reused — linear circuits factor once). Returns false if singular.
+   * Factor the stamped matrix unless it is bit-identical to the last factored
+   * one (then the old factorization is reused — linear circuits factor once).
+   * Returns false if singular.
    */
   factorIfNeeded(): boolean {
-    const n = this.nodeCount
-    if (n === 0) return true
-    const a = this.a
-    const luSrc = this.luSrc
+    if (this.nodeCount === 0) return true
+    const { a, luSrc, slots } = this
+    const samePattern = this.plannedSlots === slots.length
 
-    if (this.hasFactor) {
+    if (this.hasFactor && samePattern) {
       let same = true
-      for (let i = 0; i < a.length; i++) {
-        if (a[i] !== luSrc[i]) {
+      for (let i = 0; i < slots.length; i++) {
+        const s = slots[i]
+        if (a[s] !== luSrc[s]) {
           same = false
           break
         }
@@ -135,9 +256,18 @@ export class MnaSystem implements StampContext {
       if (same) return true
     }
 
-    luSrc.set(a)
+    if (!samePattern) this.plan()
+    for (let i = 0; i < slots.length; i++) luSrc[slots[i]] = a[slots[i]]
+    this.denseFactor = !this.factorSparse()
+    this.hasFactor = this.denseFactor ? this.factorDense() : true
+    return this.hasFactor
+  }
+
+  /** Dense LU with partial pivoting, for matrices the sparse path rejects. */
+  private factorDense(): boolean {
+    const n = this.nodeCount
     const lu = this.lu
-    lu.set(a)
+    lu.set(this.a)
     const perm = this.perm
 
     for (let k = 0; k < n; k++) {
@@ -151,10 +281,7 @@ export class MnaSystem implements StampContext {
           p = i
         }
       }
-      if (!(max > SINGULAR_EPS)) {
-        this.hasFactor = false
-        return false
-      }
+      if (!(max > SINGULAR_EPS)) return false
       perm[k] = p
       if (p !== k) {
         for (let j = 0; j < n; j++) {
@@ -172,15 +299,37 @@ export class MnaSystem implements StampContext {
         }
       }
     }
-    this.hasFactor = true
     return true
   }
 
   /** Solve A x = b using the current factorization, writing into `x`. */
   solveInto(x: Float64Array): void {
     const n = this.nodeCount
-    if (n === 0) return
-    if (!this.hasFactor) return
+    if (n === 0 || !this.hasFactor) return
+    if (this.denseFactor) {
+      this.solveDense(x)
+      return
+    }
+    const { lu, links, order, work, b } = this
+    for (let k = 0; k < n; k++) work[k] = b[order[k]]
+    for (let k = 0; k < n; k++) {
+      const v = work[k]
+      if (v === 0) continue
+      const list = links[k]
+      for (let p = 0; p < list.length; p++) work[list[p]] -= lu[list[p] * n + k] * v
+    }
+    for (let k = n - 1; k >= 0; k--) {
+      const list = links[k]
+      const row = k * n
+      let v = work[k]
+      for (let p = 0; p < list.length; p++) v -= lu[row + list[p]] * work[list[p]]
+      work[k] = v / lu[row + k]
+    }
+    for (let k = 0; k < n; k++) x[order[k]] = work[k]
+  }
+
+  private solveDense(x: Float64Array): void {
+    const n = this.nodeCount
     const lu = this.lu
     const perm = this.perm
     x.set(this.b)
@@ -236,7 +385,10 @@ export function solveNewton(
 
   for (let iter = 1; iter <= maxIter; iter++) {
     sys.beginStamp()
+    limited = false
     stampAll(x)
+    // devices were evaluated somewhere other than x: x settling proves nothing
+    const held = limited
     if (!sys.factorIfNeeded()) {
       return { converged: false, iterations: iter, singular: true }
     }
@@ -248,7 +400,7 @@ export function solveNewton(
       if (d > maxDelta) maxDelta = d
     }
     x.set(xNext)
-    if (maxDelta < tol) return { converged: true, iterations: iter, singular: false }
+    if (maxDelta < tol && !held) return { converged: true, iterations: iter, singular: false }
     if (!Number.isFinite(maxDelta)) return { converged: false, iterations: iter, singular: false }
   }
   return { converged: false, iterations: maxIter, singular: false }

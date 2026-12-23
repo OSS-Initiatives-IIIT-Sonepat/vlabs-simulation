@@ -48,6 +48,7 @@ import { ScopeSheet } from './ui/sheets/ScopeSheet'
 import { MoreSheet } from './ui/sheets/MoreSheet'
 import { PropertiesSheet } from './ui/sheets/PropertiesSheet'
 import { loadVlabsLab } from './bridge'
+import { decodeLayout, sharedCircuit } from './bridge/share'
 import './app.css'
 
 // ---------------------------------------------------------------------------
@@ -419,6 +420,7 @@ export default function App() {
     if (!container) return
 
     const scene = new BreadboardScene()
+    scene.setTable(true)
     scene.mount(container)
     // latest Studio render progress (COPIED — the engine reuses the payload
     // object); the capsule gets every update, the ?shotrig harness polls it
@@ -476,6 +478,20 @@ export default function App() {
       } else {
         showToast(`Unknown lab “${labId}”`)
       }
+    }
+
+    // Deep-link: #circuit=<packed layout>, e.g. one step of a VLabs experiment.
+    const packed = sharedCircuit(window.location.hash)
+    if (packed) {
+      decodeLayout(packed)
+        .then((data) => {
+          const checked = validateLayout(data)
+          if (!checked.layout) throw new Error(checked.errors[0] ?? 'invalid layout')
+          const res = useStore.getState().loadLayout(checked.layout)
+          if (!res.ok) throw new Error(res.errors[0] ?? 'invalid layout')
+          showToast(`Loaded “${checked.layout.name ?? 'shared circuit'}”`)
+        })
+        .catch((err: unknown) => showToast(`This circuit link could not be opened: ${err instanceof Error ? err.message : 'damaged link'}`))
     }
 
     const unsub = useStore.subscribe((s, prev) => {

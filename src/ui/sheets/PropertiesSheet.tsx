@@ -761,7 +761,8 @@ function PinsGroup({
   // board-aware: far-column Lab XL / module-2+ parts must still resolve
   const board = useStore((s) => s.layout.board)
   const boardCount = useStore((s) => s.layout.boardCount)
-  const holes = componentPinHoles(comp, entry, boardConfigOf({ board, boardCount }))
+  const boardRows = useStore((s) => s.layout.boardRows)
+  const holes = componentPinHoles(comp, entry, boardConfigOf({ board, boardCount, boardRows }))
   const showNum = entry.placement === 'dip' || entry.placement === 'footprint'
   const incomplete = holes === null && entry.placement !== 'offboard'
   return (
@@ -789,6 +790,7 @@ function PinsGroup({
 
 function LiveGroup({ tele }: { tele: ComponentTelemetry }) {
   const rows: [string, string][] = []
+  if (tele.reading) rows.push(['Reading', tele.reading.text])
   if (tele.current !== undefined) rows.push(['Current', fmtEng(tele.current, 'A')])
   if (tele.power !== undefined) rows.push(['Power', fmtEng(tele.power, 'W')])
   if (tele.ledBrightness !== undefined)

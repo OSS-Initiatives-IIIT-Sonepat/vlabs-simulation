@@ -5,7 +5,9 @@
  * and 'footprint' parts, and the order of `holes[]` for 'leads'/'probe' parts.
  */
 
-import type { StripRow } from './types'
+import type { ComponentInstance, StripRow } from './types'
+import { BJT_MODELS, DIODE_MODELS } from './device-models'
+import { LOGIC_PARTS } from './parts-logic'
 
 export type PlacementKind =
   | 'leads' // free 2/3-lead part: instance lists one HoleRef per pin in `holes`
@@ -83,11 +85,45 @@ export interface CatalogEntry {
     | { kind: 'probe' } // no electrical stamp
   /** rendering hints for src/three/component-meshes.ts (free to ignore) */
   visual?: { shape?: string; color?: string; body?: [number, number, number] }
+  /**
+   * Set on parts that power a circuit. `ref` is the terminal that becomes 0 V
+   * when nothing else claims it; the lowest rank wins. `dc` marks supplies
+   * that chip supply pins are expected to reach.
+   */
+  source?: { hot: string; ref: string; rank: number; dc?: boolean }
+  /** The part's only pin IS 0 V. All such parts share one net. */
+  reference?: boolean
+  /** Id prefix for new instances ("VM" → VM1, VM2…) */
+  idPrefix?: string
   /** 1-3 sentence usage doc — embedded verbatim in the LLM system prompt */
   doc: string
 }
 
+/** Net shared by every `reference` part. */
+export const REFERENCE_NET = 'ref:0V'
+
+/** Most switches one `logic_switches` panel can have. */
+export const MAX_LOGIC_SWITCHES = 10
+
+/** The names on a `logic_switches` panel, in terminal order. */
+export function switchLabels(params: ComponentInstance['params']): string[] {
+  return String(params?.labels ?? 'A B').split(/\s+/).filter(Boolean).slice(0, MAX_LOGIC_SWITCHES)
+}
+
+/** How many terminals an off-board unit really has: a switch panel only has its named ones. */
+export function terminalCount(comp: ComponentInstance): number {
+  if (comp.type === 'logic_switches') return switchLabels(comp.params).length + 1
+  return getEntry(comp.type)?.pins.length ?? 0
+}
+
 const E = (e: CatalogEntry) => e
+
+const modelParam = (options: string[]): ParamDef => ({
+  key: 'model', label: 'Part number', kind: 'select', default: options[0], options,
+})
+const resistanceParam = (label: string, value: number, max = 1e4): ParamDef => ({
+  key: 'resistance', label, kind: 'number', default: value, min: 0.001, max, unit: 'Ω',
+})
 
 const ESP_A = [
   '3V3', 'GND', 'GPIO2', 'GPIO4', 'GPIO5', 'GPIO12', 'GPIO13', 'GPIO14', 'GPIO15',
@@ -99,6 +135,32 @@ const ESP_J = [
 ] as const
 
 const SKETCHES = ['blink', 'fade', 'button', 'traffic', 'chase', 'meter', 'servo', 'servo-sweep'] as const
+
+const GAIN: ParamDef = {
+  key: 'gain', label: 'Gain hFE (custom part)', kind: 'number', default: BJT_MODELS.custom.bf, min: 1, max: 1000,
+}
+const EARLY: ParamDef = {
+  key: 'early', label: 'Early voltage (custom part, 0 = ideal)', kind: 'number', default: 0, min: 0, max: 1000, unit: 'V',
+}
+const TRANSCONDUCTANCE: ParamDef = {
+  key: 'transconductance', label: 'Transconductance (custom part)', kind: 'number', default: 0.1, min: 0.0001, max: 100, unit: 'A/V²',
+}
+const CHANNEL_LENGTH: ParamDef = {
+  key: 'lambda', label: 'Channel-length modulation (custom part, 0 = ideal)', kind: 'number', default: 0.01, min: 0, max: 1, unit: '1/V',
+}
+const THRESHOLD: ParamDef = {
+  key: 'threshold', label: 'Threshold (custom part)', kind: 'number', default: 2, min: 0.1, max: 10, step: 0.1, unit: 'V',
+}
+const meterMode = (options: string[]): ParamDef => ({
+  key: 'mode', label: 'Mode', kind: 'select', default: options[0], options, runtime: true,
+})
+const transformerParams = (secondary: string): ParamDef[] => [
+  { key: 'primary', label: 'Primary voltage', kind: 'number', default: 230, min: 1, max: 1000, unit: 'V' },
+  { key: 'secondary', label: secondary, kind: 'number', default: 12, min: 0.1, max: 1000, unit: 'V' },
+  { key: 'primaryResistance', label: 'Primary winding', kind: 'number', default: 10, min: 0.001, max: 1e4, unit: 'Ω' },
+  { key: 'secondaryResistance', label: 'Secondary winding', kind: 'number', default: 0.2, min: 0.001, max: 1e4, unit: 'Ω' },
+  { key: 'magnetising', label: 'Magnetising inductance', kind: 'number', default: 10, min: 0.001, max: 1000, unit: 'H' },
+]
 
 export const CATALOG: Record<string, CatalogEntry> = {
   // ----------------------------------------------------------- passives
@@ -180,9 +242,21 @@ export const CATALOG: Record<string, CatalogEntry> = {
     category: 'semiconductor',
     placement: 'leads',
     pins: ['anode', 'cathode'],
+    params: [modelParam(Object.keys(DIODE_MODELS))],
     sim: { kind: 'device', model: 'diode' },
     visual: { shape: 'diode' },
-    doc: 'Small-signal silicon diode. Conducts anode→cathode with ~0.7V drop.',
+    doc: 'Diode. Conducts anode→cathode with ~0.7V drop. Part numbers: 1N4148 signal (breaks down at 100V reverse), 1N4007 rectifier (1000V), 1N5819 Schottky (~0.3V drop, 40V reverse).',
+  }),
+  bridge_rectifier: E({
+    type: 'bridge_rectifier',
+    label: 'Bridge rectifier (DB107)',
+    category: 'semiconductor',
+    placement: 'leads',
+    pins: ['AC1', 'AC2', '+', '-'],
+    idPrefix: 'BR',
+    sim: { kind: 'device', model: 'bridge_rectifier' },
+    visual: { shape: 'bridge' },
+    doc: 'Four 1N4007 diodes in one package, for full-wave rectification. AC on AC1 and AC2, rectified output between + and -. Two diode drops are lost.',
   }),
   zener: E({
     type: 'zener',
@@ -216,6 +290,7 @@ export const CATALOG: Record<string, CatalogEntry> = {
     category: 'semiconductor',
     placement: 'leads',
     pins: ['emitter', 'base', 'collector'],
+    params: [modelParam(['2N3904', '2N2222', 'BC547', 'custom']), GAIN, EARLY],
     sim: { kind: 'device', model: 'npn' },
     visual: { shape: 'to92' },
     doc: 'NPN BJT, pin order emitter/base/collector (2N3904 flat side facing you: E-B-C). Drive the base through a resistor (1k–10k).',
@@ -226,6 +301,7 @@ export const CATALOG: Record<string, CatalogEntry> = {
     category: 'semiconductor',
     placement: 'leads',
     pins: ['emitter', 'base', 'collector'],
+    params: [modelParam(['2N3906', '2N2907', 'BC557', 'custom']), GAIN, EARLY],
     sim: { kind: 'device', model: 'pnp' },
     visual: { shape: 'to92' },
     doc: 'PNP BJT, pin order emitter/base/collector.',
@@ -236,9 +312,22 @@ export const CATALOG: Record<string, CatalogEntry> = {
     category: 'semiconductor',
     placement: 'leads',
     pins: ['source', 'gate', 'drain'],
+    params: [modelParam(['2N7000', 'BS170', 'IRLZ44N', 'custom']), THRESHOLD, TRANSCONDUCTANCE, CHANNEL_LENGTH],
     sim: { kind: 'device', model: 'nmos' },
     visual: { shape: 'to92' },
-    doc: 'Small N-channel MOSFET, pin order source/gate/drain. Vth ≈ 2V.',
+    doc: 'N-channel MOSFET, pin order source/gate/drain. The default 2N7000 has Vth ≈ 2V.',
+  }),
+  pmos: E({
+    type: 'pmos',
+    label: 'P-MOSFET (BS250)',
+    category: 'semiconductor',
+    placement: 'leads',
+    pins: ['source', 'gate', 'drain'],
+    idPrefix: 'Q',
+    params: [modelParam(['BS250', 'IRF9540', 'custom']), THRESHOLD, TRANSCONDUCTANCE, CHANNEL_LENGTH],
+    sim: { kind: 'device', model: 'pmos' },
+    visual: { shape: 'to92' },
+    doc: 'P-channel MOSFET, pin order source/gate/drain. Source to the positive side; it conducts when the gate is more than the threshold (default ≈ 2.5V) BELOW the source.',
   }),
 
   // ------------------------------------------------------------ switches
@@ -307,11 +396,95 @@ export const CATALOG: Record<string, CatalogEntry> = {
     placement: 'offboard',
     pins: ['+', '-'],
     params: [
-      { key: 'voltage', label: 'Voltage', kind: 'number', default: 5, min: 0, max: 15, step: 0.1, unit: 'V', runtime: true },
+      { key: 'voltage', label: 'Voltage', kind: 'number', default: 5, min: 0, max: 30, step: 0.1, unit: 'V', runtime: true },
+      resistanceParam('Output resistance', 0.01, 100),
     ],
+    source: { hot: '+', ref: '-', rank: 0, dc: true },
     sim: { kind: 'device', model: 'power_supply' },
     visual: { shape: 'psu' },
-    doc: 'Adjustable bench DC supply, off-board. Wire its terminals ("ID:+" and "ID:-") to the power rails, e.g. {"from":"PS1:+","to":"top+0"}. Its "-" terminal defines circuit ground. Every circuit needs exactly one.',
+    doc: 'Adjustable bench DC supply, off-board. Wire its terminals ("ID:+" and "ID:-") to the power rails, e.g. {"from":"PS1:+","to":"top+0"}. Its "-" terminal defines circuit ground. Two supplies in series make a dual rail: join the second one\'s "+" to the first one\'s "-".',
+  }),
+  battery: E({
+    type: 'battery',
+    label: 'Battery',
+    category: 'power',
+    placement: 'offboard',
+    pins: ['+', '-'],
+    idPrefix: 'BAT',
+    params: [
+      { key: 'voltage', label: 'Voltage', kind: 'number', default: 9, min: 0.1, max: 48, step: 0.1, unit: 'V' },
+      resistanceParam('Internal resistance', 1, 1000),
+    ],
+    source: { hot: '+', ref: '-', rank: 1, dc: true },
+    sim: { kind: 'device', model: 'power_supply' },
+    visual: { shape: 'battery' },
+    doc: 'Off-board battery with internal resistance, so its voltage sags under load. Without a DC supply in the circuit, its "-" is ground.',
+  }),
+  ac_source: E({
+    type: 'ac_source',
+    label: 'AC source',
+    category: 'power',
+    placement: 'offboard',
+    pins: ['L', 'N'],
+    idPrefix: 'AC',
+    params: [
+      { key: 'voltage', label: 'Voltage (RMS)', kind: 'number', default: 12, min: 0, max: 250, step: 0.1, unit: 'V', runtime: true },
+      { key: 'frequency', label: 'Frequency', kind: 'number', default: 50, min: 0.1, max: 2000, unit: 'Hz', runtime: true },
+      resistanceParam('Source resistance', 0.1, 1000),
+    ],
+    source: { hot: 'L', ref: 'N', rank: 2 },
+    sim: { kind: 'device', model: 'ac_source' },
+    visual: { shape: 'acsource' },
+    doc: 'Off-board sine source, set by RMS voltage (peak = 1.414 × RMS). Feeds a transformer or a rectifier. "N" is ground when there is no DC supply; behind a transformer, put a ground clip on the secondary side.',
+  }),
+  mains_transformer: E({
+    type: 'mains_transformer',
+    label: 'Mains transformer, centre-tapped',
+    category: 'power',
+    placement: 'offboard',
+    pins: ['S1', 'CT', 'S2'],
+    idPrefix: 'T',
+    params: [
+      { key: 'voltage', label: 'Each half (RMS)', kind: 'number', default: 12, min: 0, max: 250, step: 0.1, unit: 'V', runtime: true },
+      { key: 'frequency', label: 'Mains frequency', kind: 'number', default: 50, min: 0.1, max: 2000, unit: 'Hz', runtime: true },
+      resistanceParam('Winding resistance (each half)', 0.2, 1000),
+    ],
+    source: { hot: 'S1', ref: 'CT', rank: 2 },
+    sim: { kind: 'device', model: 'mains_transformer' },
+    visual: { shape: 'mainsxfmr' },
+    doc: 'Off-board transformer already plugged into the mains, e.g. 12-0-12. S1 and S2 are opposite in phase about CT. Ground CT for a two-diode full-wave rectifier.',
+  }),
+  power_transformer: E({
+    type: 'power_transformer',
+    label: 'Power transformer',
+    category: 'power',
+    placement: 'offboard',
+    pins: ['P1', 'P2', 'S1', 'S2'],
+    idPrefix: 'T',
+    params: [
+      ...transformerParams('Secondary voltage'),
+      { key: 'primaryLeakage', label: 'Primary leakage inductance', kind: 'number', default: 0, min: 0, max: 10, unit: 'H' },
+      { key: 'secondaryLeakage', label: 'Secondary leakage inductance', kind: 'number', default: 0, min: 0, max: 10, unit: 'H' },
+      { key: 'coreResistance', label: 'Core loss resistance, primary side (0 = no loss)', kind: 'number', default: 0, min: 0, max: 1e7, unit: 'Ω' },
+    ],
+    sim: { kind: 'device', model: 'transformer' },
+    visual: { shape: 'mainsxfmr' },
+    doc: 'Off-board two-winding transformer for the open-circuit and short-circuit tests. Feed it from an "ac_source". Core loss and magnetising inductance set the no-load current; winding resistance and leakage set the short-circuit voltage.',
+  }),
+  logic_switches: E({
+    type: 'logic_switches',
+    label: 'Logic switches',
+    category: 'switch',
+    placement: 'offboard',
+    pins: ['GND', ...Array.from({ length: MAX_LOGIC_SWITCHES }, (_, i) => String(i + 1))],
+    idPrefix: 'IN',
+    params: [
+      { key: 'labels', label: 'Switch names (separated by spaces)', kind: 'text', default: 'A B' },
+      { key: 'on', label: 'Switch states (1=high)', kind: 'text', default: '00', runtime: true },
+    ],
+    sim: { kind: 'device', model: 'logic_switches' },
+    visual: { shape: 'logicswitches' },
+    doc: `Off-board input panel of a digital trainer: one toggle switch per name in \`labels\` (up to ${MAX_LOGIC_SWITCHES}). Terminal "ID:1" is the first switch, "ID:2" the second; each gives 5 V when its digit in \`on\` is 1, else 0 V. Wire "ID:GND" to the ground rail.`,
   }),
   function_generator: E({
     type: 'function_generator',
@@ -322,12 +495,39 @@ export const CATALOG: Record<string, CatalogEntry> = {
     params: [
       { key: 'waveform', label: 'Waveform', kind: 'select', default: 'square', options: ['sine', 'square', 'triangle'], runtime: true },
       { key: 'frequency', label: 'Frequency', kind: 'number', default: 1, min: 0.01, max: 100000, unit: 'Hz', runtime: true },
-      { key: 'amplitude', label: 'Amplitude (peak)', kind: 'number', default: 2.5, min: 0, max: 10, step: 0.1, unit: 'V', runtime: true },
+      { key: 'amplitude', label: 'Amplitude (peak)', kind: 'number', default: 2.5, min: 0, max: 20, step: 0.1, unit: 'V', runtime: true },
       { key: 'offset', label: 'DC offset', kind: 'number', default: 2.5, min: -10, max: 10, step: 0.1, unit: 'V', runtime: true },
+      resistanceParam('Output resistance', 50, 1e4),
     ],
+    source: { hot: 'out', ref: 'gnd', rank: 3 },
     sim: { kind: 'device', model: 'function_generator' },
     visual: { shape: 'fungen' },
     doc: 'Off-board signal source: out = offset + amplitude·wave(2π·f·t). Wire "ID:out" and "ID:gnd". Tie gnd to the supply ground rail.',
+  }),
+
+  transformer: E({
+    type: 'transformer',
+    label: 'Transformer',
+    category: 'power',
+    placement: 'leads',
+    pins: ['P1', 'P2', 'S1', 'S2'],
+    idPrefix: 'T',
+    params: transformerParams('Secondary voltage'),
+    sim: { kind: 'device', model: 'transformer' },
+    visual: { shape: 'transformer' },
+    doc: 'Isolating transformer: primary P1–P2, secondary S1–S2. The ratio is secondary/primary voltage, both RMS. AC only. The secondary floats, so put a ground clip on it.',
+  }),
+  transformer_ct: E({
+    type: 'transformer_ct',
+    label: 'Transformer, centre-tapped',
+    category: 'power',
+    placement: 'leads',
+    pins: ['P1', 'P2', 'S1', 'CT', 'S2'],
+    idPrefix: 'T',
+    params: transformerParams('Each half (CT to end)'),
+    sim: { kind: 'device', model: 'transformer' },
+    visual: { shape: 'transformer' },
+    doc: 'Transformer with a centre-tapped secondary (e.g. 12-0-12). S1 and S2 are opposite in phase about CT; ground CT for a two-diode full-wave rectifier.',
   }),
 
   // ----------------------------------------------------------- displays
@@ -351,6 +551,7 @@ export const CATALOG: Record<string, CatalogEntry> = {
     category: 'display',
     placement: 'leads',
     pins: ['p1', 'p2'],
+    params: [resistanceParam('Resistance', 300)],
     sim: { kind: 'device', model: 'buzzer' },
     visual: { shape: 'buzzer' },
     doc: 'Simple buzzer (~300Ω load). Sounds when more than ~1V is applied (p1 positive).',
@@ -379,6 +580,40 @@ export const CATALOG: Record<string, CatalogEntry> = {
     bodyFootprint: 'auto', // plain DIP package: the body covers exactly its pin rect
     doc: 'Dual single-supply op-amp (DIP-8). Output swings from 0V to about VCC−1.2V. Use as comparator or amplifier.',
   }),
+  lm324: E({
+    type: 'lm324',
+    label: 'LM324 quad op-amp',
+    category: 'ic',
+    placement: 'dip',
+    pins: ['OUT1', 'IN1-', 'IN1+', 'VCC', 'IN2+', 'IN2-', 'OUT2', 'OUT3', 'IN3-', 'IN3+', 'GND', 'IN4+', 'IN4-', 'OUT4'],
+    sim: { kind: 'chip', model: 'lm324' },
+    visual: { shape: 'dip' },
+    bodyFootprint: 'auto',
+    doc: 'Four LM358-type op-amps (DIP-14). Power is VCC on pin 4 and GND on pin 11; GND may go to a negative rail.',
+  }),
+  lm741: E({
+    type: 'lm741',
+    label: 'LM741 op-amp',
+    category: 'ic',
+    placement: 'dip',
+    pins: ['OFF1', 'IN-', 'IN+', 'V-', 'OFF2', 'OUT', 'V+', 'NC'],
+    sim: { kind: 'chip', model: 'lm741' },
+    visual: { shape: 'dip' },
+    bodyFootprint: 'auto',
+    doc: 'Single op-amp for a dual supply, e.g. V+ at +12V and V- at −12V (DIP-8). The output stops about 1.5V short of either rail. Leave OFF1 and OFF2 open.',
+  }),
+  lm393: E({
+    type: 'lm393',
+    label: 'LM393 dual comparator',
+    category: 'ic',
+    placement: 'dip',
+    pins: ['OUT1', 'IN1-', 'IN1+', 'GND', 'IN2+', 'IN2-', 'OUT2', 'VCC'],
+    sim: { kind: 'chip', model: 'lm393' },
+    visual: { shape: 'dip' },
+    bodyFootprint: 'auto',
+    doc: 'Dual comparator with open-collector outputs (DIP-8): OUT pulls to GND when IN+ is below IN-, and floats otherwise. Needs a pull-up resistor.',
+  }),
+  ...LOGIC_PARTS,
   sn7400: E({
     type: 'sn7400',
     label: '7400 quad NAND',
@@ -541,6 +776,11 @@ export const CATALOG: Record<string, CatalogEntry> = {
     category: 'switch',
     placement: 'leads',
     pins: ['coilA', 'coilB', 'COM', 'NO', 'NC'],
+    params: [
+      { key: 'coilResistance', label: 'Coil resistance', kind: 'number', default: 70, min: 1, max: 1e4, unit: 'Ω' },
+      { key: 'pullIn', label: 'Pull-in current', kind: 'number', default: 40, min: 0.1, max: 1000, unit: 'mA' },
+      { key: 'dropOut', label: 'Drop-out current', kind: 'number', default: 15, min: 0.1, max: 1000, unit: 'mA' },
+    ],
     sim: { kind: 'device', model: 'relay' },
     visual: { shape: 'relay' },
     doc: 'Sugar-cube SPDT relay. Coil is 70 Ω between coilA and coilB; it pulls in above 40 mA and drops out below 15 mA. COM connects to NO when energized, otherwise to NC.',
@@ -551,6 +791,10 @@ export const CATALOG: Record<string, CatalogEntry> = {
     category: 'power',
     placement: 'leads',
     pins: ['p1', 'p2'],
+    params: [
+      resistanceParam('Armature resistance', 5.6, 1000),
+      { key: 'ke', label: 'Back-EMF constant', kind: 'number', default: 0.02, min: 0.001, max: 1, unit: 'V·s' },
+    ],
     sim: { kind: 'device', model: 'dc_motor' },
     visual: { shape: 'motor' },
     doc: 'Small permanent-magnet DC motor: 5.6 Ω armature, back-EMF, and shaft inertia. Speed builds until back-EMF cancels the applied voltage. Reverse the leads to reverse the shaft.',
@@ -610,6 +854,69 @@ export const CATALOG: Record<string, CatalogEntry> = {
   }),
 
   // -------------------------------------------------------- instruments
+  voltmeter: E({
+    type: 'voltmeter',
+    label: 'Voltmeter',
+    category: 'instrument',
+    placement: 'offboard',
+    pins: ['+', 'COM'],
+    idPrefix: 'VM',
+    params: [meterMode(['DC V', 'AC V'])],
+    sim: { kind: 'device', model: 'meter' },
+    visual: { shape: 'meter' },
+    doc: 'Off-board voltmeter (10MΩ). Connect across the part to measure, "ID:+" to the higher side. DC V shows the average, AC V the RMS of the AC part.',
+  }),
+  ammeter: E({
+    type: 'ammeter',
+    label: 'Ammeter',
+    category: 'instrument',
+    placement: 'offboard',
+    pins: ['+', 'COM'],
+    idPrefix: 'AM',
+    params: [meterMode(['DC A', 'AC A'])],
+    sim: { kind: 'device', model: 'meter' },
+    visual: { shape: 'meter' },
+    doc: 'Off-board ammeter (0.01Ω). Break the circuit and connect in SERIES; current into "ID:+" reads positive. Across a supply it is a short circuit.',
+  }),
+  multimeter: E({
+    type: 'multimeter',
+    label: 'Digital multimeter',
+    category: 'instrument',
+    placement: 'offboard',
+    pins: ['+', 'COM'],
+    idPrefix: 'DMM',
+    params: [meterMode(['DC V', 'AC V', 'DC A', 'AC A', 'Ohm'])],
+    sim: { kind: 'device', model: 'meter' },
+    visual: { shape: 'meter' },
+    doc: 'Off-board DMM with a mode knob: volts across a part, amps in series, or ohms on an unpowered part. Changing mode does not move the leads.',
+  }),
+  oscilloscope: E({
+    type: 'oscilloscope',
+    label: 'Oscilloscope',
+    category: 'instrument',
+    placement: 'offboard',
+    pins: ['CH1', 'GND'],
+    idPrefix: 'CRO',
+    params: [
+      { key: 'timePerDiv', label: 'Time per division', kind: 'number', default: 0.001, min: 1e-6, max: 1, unit: 's', runtime: true },
+      { key: 'coupling', label: 'Coupling', kind: 'select', default: 'DC', options: ['DC', 'AC'], runtime: true },
+    ],
+    sim: { kind: 'device', model: 'oscilloscope' },
+    visual: { shape: 'scope' },
+    doc: 'Off-board oscilloscope with its own screen (10MΩ probe). Wire "ID:CH1" to the signal and "ID:GND" to its reference. It triggers on the rising edge, scales the volts itself, and prints peak-to-peak and frequency.',
+  }),
+  ground_clip: E({
+    type: 'ground_clip',
+    label: 'Ground clip (0 V)',
+    category: 'instrument',
+    placement: 'probe',
+    pins: ['gnd'],
+    idPrefix: 'GND',
+    reference: true,
+    sim: { kind: 'probe' },
+    visual: { shape: 'probe', color: 'black' },
+    doc: 'Makes the net it touches 0V, the point all voltages are measured from. Needed on the secondary side of a transformer. All ground clips are connected together.',
+  }),
   scope_probe: E({
     type: 'scope_probe',
     label: 'Oscilloscope probe',
