@@ -796,7 +796,6 @@ export function buildUno(
       transparent: true,
       opacity: 0,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
     })
     const halo = add(group, new THREE.CircleGeometry(1.05, 24), glow, c.x, TOP + 0.03, c.z)
     halo.rotation.x = -Math.PI / 2
@@ -823,8 +822,8 @@ export function buildUno(
       cable.visible = paramOf(c.params, e, 'usb') !== false
       for (const lamp of lamps) {
         const v = tele?.board?.[lamp.key] ?? 0
-        lamp.material.emissiveIntensity = v > 0.01 ? 0.6 + 2.4 * v : 0
-        lamp.glow.opacity = 0.5 * v
+        lamp.material.emissiveIntensity = v > 0.01 ? 0.5 + 0.9 * v : 0
+        lamp.glow.opacity = 0.65 * v
       }
     },
   }
