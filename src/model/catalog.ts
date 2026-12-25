@@ -918,6 +918,7 @@ export const CATALOG: Record<string, CatalogEntry> = {
     pins: [...ADC0804_PINS],
     bodyFootprint: 'auto',
     sim: { kind: 'chip', model: 'adc0804' },
+    visual: { shape: 'dip' },
     doc: '8-bit A/D converter. With CS low, a pulse on WR (low, then high) starts a conversion; INTR goes low 0.12 ms later; while RD is low, DB0-DB7 give (VIN+ − VIN−) / 5 V × 256. It needs VCC, AGND, DGND, and its clock: 10 kΩ from CLKR to CLKIN and 150 pF from CLKIN to ground.',
   }),
   crystal: E({

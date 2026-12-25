@@ -47,6 +47,9 @@ class RegisterMap {
     this.cells.push({ reg: this.index(reg), bit })
     return this
   }
+  get bytes(): readonly string[] {
+    return this.regs
+  }
   index(name: string): number {
     const i = this.regs.indexOf(name)
     if (i < 0) throw new Error(`no register ${name}`)
@@ -82,6 +85,10 @@ abstract class Core implements RegisterFile {
   /** the chip's own parts: how it brings its clock and reset pins to life */
   abstract own(): Record<string, PinDrive | null>
   protected abstract inputByte(reg: number): number | undefined
+  /** what a debugger would show of the registers */
+  view(): Record<string, number> {
+    return Object.fromEntries(this.map.bytes.map((name, i) => [name, this.regs[i]]))
+  }
   protected onWrite(_reg: number, _v: number, _bit?: number): void {}
   protected onRead(_reg: number): void {}
 
@@ -331,6 +338,11 @@ class CorePic extends Core {
     }
   }
 
+  view() {
+    // the counter runs on between two reads of the program
+    return { ...super.view(), TMR0: Math.floor(this.count) }
+  }
+
   /** counts of Timer0 per µs */
   private get rate(): number {
     const con = this.regs[R.T0CON]
@@ -509,7 +521,9 @@ function controller(spec: Spec, comp: ComponentInstance): ChipInstance {
       return out
     },
     fillTelemetry(t: ComponentTelemetry) {
-      if (vm) t.sketchLine = vm.line
+      if (!vm) return
+      t.sketchLine = vm.line
+      t.registers = core.view()
     },
     setRuntimeParam(key, value) {
       if (key !== 'reset') return
@@ -577,7 +591,8 @@ registerChip('adc0804', (comp): ChipInstance => {
   /** end of the conversion that is running (s) */
   let until: number | null = null
   let ready = false
-  let wrLow = false
+  /** WR was low, so letting it go starts a conversion; one also starts at power-up */
+  let wrLow = true
   return {
     comp,
     step(ctx) {
@@ -596,7 +611,7 @@ registerChip('adc0804', (comp): ChipInstance => {
       // left open, VREF/2 sits at half the supply: the full scale is the supply
       ctx.drivePin('VREF/2', on ? { v: vcc / 2, rout: 2.5e3, from: 'DGND' } : null)
       const clock = on && at('CLKIN', 0) - ground > 0.3 * vcc
-      if (!on) [until, ready, wrLow] = [null, false, false]
+      if (!on) [until, ready, wrLow] = [null, false, true]
       else {
         const wr = !high('CS') && !high('WR')
         if (wr) [until, ready] = [null, false]
@@ -606,7 +621,7 @@ registerChip('adc0804', (comp): ChipInstance => {
           code = Math.min(Math.max(Math.round((v / Math.max(span, 1e-3)) * 256), 0), 255)
           until = ctx.time + ADC_CLOCKS / ADC_HZ
         }
-        wrLow = wr
+        wrLow = wr || (wrLow && !clock)
         if (until !== null && ctx.time >= until) [until, ready] = [null, true]
       }
       const reading = on && !high('CS') && !high('RD')

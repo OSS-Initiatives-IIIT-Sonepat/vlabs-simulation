@@ -45,9 +45,9 @@ function decal(draw: (ctx: Ctx, W: number, H: number) => void, w: number, h: num
 
 // ------------------------------------------------------ chip with sticker
 
-const MARKING: Record<string, [string, string]> = {
-  at89s52: ['AT89S52', '24PU  8051'],
-  pic18f4550: ['PIC18F4550', 'I/P'],
+const MARKING: Record<string, string> = {
+  at89s52: 'AT89S52  8051',
+  pic18f4550: 'PIC18F4550',
 }
 
 export function buildController(comp: ComponentInstance, entry: CatalogEntry, pins: THREE.Vector3[]): BuildResult {
@@ -66,9 +66,12 @@ export function buildController(comp: ComponentInstance, entry: CatalogEntry, pi
   )
   for (const m of mergeStatic(legs)) group.add(m)
 
-  const [name, second] = MARKING[comp.type] ?? [entry.label, '']
+  const name = MARKING[comp.type] ?? entry.label
   const sw = w - 0.3
   const sd = d - 0.3
+  /** The name runs along the middle; the pin names must stop short of it. */
+  const nameSize = 0.55
+  const pinName = Math.min(1.45, (sd - nameSize) / 2 - 0.3)
   // a chip turned half a turn carries its sticker the same way round
   const turned = pins[0].x > cx
   const sticker = decal(
@@ -88,7 +91,7 @@ export function buildController(comp: ComponentInstance, entry: CatalogEntry, pi
         ctx.translate((sw / 2 - (half - 1) / 2 + i) * u, front ? H - u * 0.14 : u * 0.14)
         ctx.rotate(-Math.PI / 2)
         ctx.textAlign = front ? 'left' : 'right'
-        ctx.fillText(text.replace(/^(V[DS][DS])2$/, '$1'), 0, 0, u * 1.45)
+        ctx.fillText(text.replace(/^(V[DS][DS])2$/, '$1'), 0, 0, u * pinName)
         ctx.restore()
       }
       for (let i = 0; i < half; i++) {
@@ -96,11 +99,8 @@ export function buildController(comp: ComponentInstance, entry: CatalogEntry, pi
         label(entry.pins[pins.length - 1 - i], i, false)
       }
       ctx.textAlign = 'center'
-      ctx.font = `800 ${H * 0.17}px Helvetica, Arial, sans-serif`
-      ctx.fillText(name, W / 2, H * 0.45)
-      ctx.fillStyle = '#5b616b'
-      ctx.font = `600 ${H * 0.095}px Helvetica, Arial, sans-serif`
-      ctx.fillText(second, W / 2, H * 0.6)
+      ctx.font = `800 ${u * nameSize}px Helvetica, Arial, sans-serif`
+      ctx.fillText(name, W / 2, H / 2)
     },
     sw,
     sd,

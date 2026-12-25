@@ -810,6 +810,11 @@ describe('dispose safety', () => {
     }
   })
 
+  it('every catalog type has a model of its own', () => {
+    const boxes = Object.values(CATALOG).filter((e) => !e.visual?.shape)
+    expect(boxes.map((e) => e.type)).toEqual([])
+  })
+
   it('every catalog type builds and disposes without touching shared resources', () => {
     const disposed: object[] = []
     const origMat = THREE.Material.prototype.dispose

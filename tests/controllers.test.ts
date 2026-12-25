@@ -112,6 +112,19 @@ void main(void){unsigned char v;while(1){ADC_WR=0;ADC_WR=1;while(ADC_INTR==1);P1
     expect(errors(e)).toEqual([])
     const read = Array.from({ length: 8 }, (_, b) => (volts(e, 'U', `P2.${b}`) > 2.5 ? 1 << b : 0)).reduce((a, b) => a + b, 0)
     expect(Math.abs(read - code)).toBeLessThanOrEqual(1)
+    expect(e.telemetry().components.U.registers?.P2).toBe(read)
+  })
+  it('keeps converting by itself with INTR joined to WR', () => {
+    const e = build(
+      [supply, { id: 'A', type: 'adc0804', at: 'f36' }, { id: 'VS', type: 'power_supply', params: { voltage: 1.5 } },
+        two('RC', 'resistor', 'b37', 'b33', { resistance: 1e4 }), two('CC', 'capacitor', 'c33', 'c32', { capacitance: 150e-12 })],
+      [...rails, w('a36', 'top+30'), w('g36', 'bot-30'), w('g37', 'bot-31'), w('g42', 'bot-35'), w('g43', 'bot-36'), w('g45', 'bot-38'),
+        w('g38', 'g40'), w('d33', 'g39'), w('a32', 'top-27'), w('VS:+', 'g41'), w('VS:-', 'bot-40')],
+    )
+    e.advance(0.01, DT)
+    expect(errors(e)).toEqual([])
+    const bits = Array.from({ length: 8 }, (_, b) => (volts(e, 'A', `DB${b}`) > 2.5 ? 1 << b : 0)).reduce((a, b) => a + b, 0)
+    expect(bits).toBe(77)
   })
 })
 
