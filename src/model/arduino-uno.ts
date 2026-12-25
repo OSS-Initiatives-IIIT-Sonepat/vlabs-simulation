@@ -63,3 +63,32 @@ void loop() {
   delay(500);
 }
 `
+
+/** Parts worth pointing at: place on the board (mil) and height over it (mm). */
+const PARTS = {
+  usb: [89, 1550, 10.9],
+  powerJack: [200, 297, 11],
+  regulator: [700, 250, 2.3],
+  chip: [1950, 750, 7.2],
+  crystal: [1000, 1000, 3.6],
+  resetButton: [430, 1960, 2.5],
+  powerLed: [2380, 1480, 0.9],
+  pinLed: [850, 1640, 0.9],
+  serialLeds: [850, 1495, 0.9],
+  icsp: [2550, 1050, 8.5],
+  capacitors: [890, 470, 7.7],
+  digitalHeader: [1720, 2000, 8.5],
+  powerHeader: [1610, 100, 8.5],
+  analogHeader: [2410, 100, 8.5],
+} as const
+export type UnoPart = keyof typeof PARTS
+
+/** Top of a part of the Uno whose back left corner stands at `at`. */
+export function unoPartTop(part: UnoPart, at: { x: number; z: number }): { x: number; y: number; z: number } {
+  const [x, y, up] = PARTS[part]
+  return {
+    x: at.x + UNO_OVERHANG + x / 100,
+    y: UNO_BASE_Y + UNO_PCB_H + up * 0.3937,
+    z: at.z + UNO_SIZE.d - y / 100,
+  }
+}

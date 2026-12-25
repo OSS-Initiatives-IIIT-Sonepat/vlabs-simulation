@@ -60,6 +60,7 @@ import type {
 import { looksSame } from './internal/telemetry-diff'
 import { installFixedLook, useRealGlass } from './internal/fixed-look'
 import { makeTable, type Table } from './internal/table'
+import { Pointers, type BenchPoint } from './internal/pointers'
 import { PHOTO, applyPhotoLook, type PhotoLook } from './internal/photo-look'
 import { buildBoard, type BoardBuild } from './internal/board'
 import { SpawnFX, type PuffRect } from './internal/spawn-fx'
@@ -932,6 +933,7 @@ export class BreadboardScene implements IBreadboardScene {
   private homeZoom = 1
   private withTable = false
   private table: Table | null = null
+  private pointers: Pointers | null = null
   private photo = false
   private photoLook: PhotoLook | null = null
   private lastHoverObject: string | null = null
@@ -1642,6 +1644,8 @@ export class BreadboardScene implements IBreadboardScene {
     m.scene.clear()
     this.table?.dispose()
     this.table = null
+    this.pointers?.dispose()
+    this.pointers = null
     this.photoLook?.dispose()
     this.photoLook = null
     m.renderer.dispose()
@@ -1740,6 +1744,18 @@ export class BreadboardScene implements IBreadboardScene {
     this.highlightId = id
     this.wake()
     if (this.m) this.applySelection()
+  }
+
+  setPointers(points: readonly BenchPoint[]): void {
+    const { m } = this
+    if (!m || (!points.length && !this.pointers)) return
+    if (!this.pointers) {
+      this.pointers = new Pointers()
+      m.scene.add(this.pointers.object)
+    }
+    this.pointers.set(points)
+    this.modes.invalidate()
+    this.wake()
   }
 
   setInsets(insets: ViewInsets): void {

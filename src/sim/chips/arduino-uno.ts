@@ -35,6 +35,8 @@ const BROWN_OUT = 2.7
 /** Schmitt trigger of a digital input, as parts of the supply. */
 const LEVEL_LOW = 0.3
 const LEVEL_HIGH = 0.6
+/** A meter shows the mean of a switching pin (s). */
+const METER = 0.05
 /** The eye blurs anything faster than this (s). */
 const EYE = 0.015
 
@@ -79,6 +81,7 @@ registerChip('arduino_uno', (comp: ComponentInstance): ChipInstance => {
   let ground = 0
   const pins: Pin[] = UNO_IO.map(() => ({ mode: 'in', high: false, duty: 0, hz: 0, pulse: 0, seen: false }))
   const drives: (PinDrive | null)[] = UNO_IO.map(() => null)
+  const mean: number[] = UNO_IO.map(() => 0)
 
   const volts = (name: string) => {
     const v = ctx.readPin(name)
@@ -200,6 +203,10 @@ registerChip('arduino_uno', (comp: ComponentInstance): ChipInstance => {
       c.drivePin('RESET', alive ? { v: supply, rout: RESET_OHMS, from: 'GND' } : null)
 
       if (powered) checkLoad(c.dt)
+      pins.forEach((p, n) => {
+        const v = volts(UNO_IO[n])
+        mean[n] += (v - mean[n]) * (p.mode === 'in' || p.mode === 'out' ? 1 : Math.min(1, c.dt / METER))
+      })
       const inReset = resetHeld || (powered && alive && volts('RESET') < 0.2 * supply)
       if (!alive || inReset) stop()
       else if (program && !halted) {
@@ -248,6 +255,10 @@ registerChip('arduino_uno', (comp: ComponentInstance): ChipInstance => {
       }
       t.ledBrightness = t.board.l
       t.serial = output
+      // what a meter on a PWM pin reads, not one moment of the square wave
+      pins.forEach((p, n) => {
+        if (p.mode !== 'in' && p.mode !== 'out') t.pinVoltages[UNO_IO[n]] = mean[n] + ground
+      })
       if (vm) t.sketchLine = vm.line
     },
     setRuntimeParam(key, value) {

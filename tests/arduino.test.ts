@@ -299,6 +299,12 @@ describe('Uno pins in a circuit', () => {
     expect(dim(64, 8)).toBe(0)
     expect(dim(200, 8)).toBeCloseTo(full, 2)
   })
+  it('shows the mean voltage of a PWM pin, as a meter does', () => {
+    const e = uno('void setup() { analogWrite(9, 51); } void loop() {}', [], [w('U:D9', 'a1')])
+    run(e, 0.5)
+    expect(pin(e, 'D9')).toBeGreaterThan(0.9)
+    expect(pin(e, 'D9')).toBeLessThan(1.1) // 5 V · 51 / 255
+  })
   it('runs a shift register with shiftOut', () => {
     const e = uno(`void setup() { pinMode(2, OUTPUT); pinMode(3, OUTPUT); pinMode(4, OUTPUT);
       digitalWrite(4, LOW); shiftOut(2, 3, MSBFIRST, B10100000); digitalWrite(4, HIGH); } void loop() {}`)
