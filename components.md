@@ -66,6 +66,8 @@ The function generator is a second source: sine, square, or triangle, with frequ
 | RGB LED | R, G, B, cathode | Common cathode. Each color is its own junction. One resistor per anode. |
 | NPN (2N3904) | emitter, base, collector | Drive the base through 1 kΩ–10 kΩ. |
 | PNP (2N3906) | emitter, base, collector | Complementary to the NPN. |
+| N-JFET (2N5457) | drain, source, gate | IDSS 3 mA, pinch-off −3 V. |
+| P-JFET (2N5460) | drain, source, gate | IDSS 2.5 mA, pinch-off +3 V. |
 | N-MOSFET (2N7000) | source, gate, drain | Turns on around 2 V gate-to-source. |
 | P-MOSFET (BS250) | source, gate, drain | Conducts when the gate is about 2.5 V below the source. |
 | Bridge rectifier | AC1, AC2, +, - | Four 1N4007 diodes in one package. |
