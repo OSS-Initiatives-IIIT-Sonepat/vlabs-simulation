@@ -26,6 +26,7 @@
  */
 import {
   useEffect,
+  useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -291,6 +292,7 @@ function ComponentEditor({
         </ListGroup>
       )}
 
+      {tele?.serial !== undefined && <SerialGroup comp={comp} output={tele.serial} />}
       <PinsGroup comp={comp} entry={entry} tele={tele} />
       {tele && <LiveGroup tele={tele} />}
 
@@ -376,7 +378,11 @@ function ParamControl({ comp, entry, def }: ParamRowProps) {
       )
     }
     case 'text':
-      return <TextRow comp={comp} entry={entry} def={def} />
+      return def.multiline ? (
+        <SketchRow comp={comp} entry={entry} def={def} />
+      ) : (
+        <TextRow comp={comp} entry={entry} def={def} />
+      )
     case 'number': {
       const ranged = def.min !== undefined && def.max !== undefined && def.step !== undefined
       return ranged ? (
@@ -502,6 +508,101 @@ function TextRow({ comp, entry, def }: ParamRowProps) {
         onChange={(e) => setParam(comp.id, def.key, e.target.value)}
       />
     </StackRow>
+  )
+}
+
+/** A program: edited freely, checked and run when it is uploaded. */
+function SketchRow({ comp, entry, def }: ParamRowProps) {
+  const setParam = useStore((s) => s.setParam)
+  const issues = useStore((s) => s.issues)
+  const saved = String(paramOf(comp.params, entry, def.key) ?? def.default)
+  const [draft, setDraft] = useState(saved)
+  const [from, setFrom] = useState(saved)
+  // undo, or another part of the same type
+  if (from !== saved) {
+    setFrom(saved)
+    setDraft(saved)
+  }
+  const problem = issues.find((i) => i.componentId === comp.id && i.level === 'error')
+  const upload = () => setParam(comp.id, def.key, draft)
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) upload()
+    e.stopPropagation()
+  }
+  return (
+    <StackRow def={def} value={draft === saved ? undefined : 'Not uploaded'}>
+      <textarea
+        className="prs-input prs-code prs-mono"
+        value={draft}
+        rows={Math.min(Math.max(draft.split('\n').length, 8), 20)}
+        spellCheck={false}
+        autoComplete="off"
+        autoCapitalize="none"
+        wrap="off"
+        aria-label={def.label}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={onKeyDown}
+        {...stopSheetDrag}
+      />
+      {problem && draft === saved && (
+        <p className="prs-code-error" role="alert">
+          {problem.message}
+        </p>
+      )}
+      <button type="button" className="prs-button" disabled={draft === saved} onClick={upload}>
+        Upload
+      </button>
+    </StackRow>
+  )
+}
+
+/** What the sketch prints, a line to send back, and the reset button. */
+function SerialGroup({ comp, output }: { comp: ComponentInstance; output: string }) {
+  const send = useStore((s) => s.sendToPart)
+  const [line, setLine] = useState('')
+  const screen = useRef<HTMLPreElement>(null)
+  useEffect(() => {
+    const el = screen.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [output])
+  return (
+    <ListGroup header="Serial Monitor">
+      <div className="lg-row prs-stack" role="listitem">
+        <pre ref={screen} className="prs-serial prs-mono" aria-label="Serial output">
+          {output || 'Nothing printed yet'}
+        </pre>
+        <form
+          className="prs-numline"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (line) send(comp.id, 'serialIn', line)
+            setLine('')
+          }}
+        >
+          <input
+            className="prs-input prs-input-text prs-serial-in prs-mono"
+            value={line}
+            placeholder="Send to the board"
+            aria-label="Send to the board"
+            autoComplete="off"
+            onChange={(e) => setLine(e.target.value)}
+          />
+          <button type="submit" className="prs-button">
+            Send
+          </button>
+          <button
+            type="button"
+            className="prs-button"
+            onClick={() => {
+              send(comp.id, 'reset', true)
+              send(comp.id, 'reset', false)
+            }}
+          >
+            Reset
+          </button>
+        </form>
+      </div>
+    </ListGroup>
   )
 }
 

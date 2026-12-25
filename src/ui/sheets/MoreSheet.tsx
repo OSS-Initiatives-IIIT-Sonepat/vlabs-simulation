@@ -50,6 +50,8 @@ import dateDisplay from '../../../examples/date-display.json'
 import counter from '../../../examples/counter.json'
 import nightLight from '../../../examples/night-light.json'
 import arduinoBlink from '../../../examples/arduino-blink.json'
+import unoBlink from '../../../examples/arduino-uno-blink.json'
+import unoDimmer from '../../../examples/arduino-uno-dimmer.json'
 import { layoutFromUnknownJson, listVlabsLabs, loadVlabsLab } from '../../bridge'
 import pkg from '../../../package.json'
 import './asm-sheets.css'
@@ -122,6 +124,8 @@ const EXAMPLES: readonly ExampleEntry[] = [
   { title: 'Date display', layout: dateDisplay as unknown as CircuitLayout },
   { title: '0–9 counter', layout: counter as unknown as CircuitLayout },
   { title: 'Night light', layout: nightLight as unknown as CircuitLayout },
+  { title: 'Arduino Uno blink', layout: unoBlink as unknown as CircuitLayout },
+  { title: 'Arduino Uno dimmer', layout: unoDimmer as unknown as CircuitLayout },
   { title: 'Arduino Nano blink', layout: arduinoBlink as unknown as CircuitLayout },
   ...listVlabsLabs().map((lab) => ({
     title: lab.title,

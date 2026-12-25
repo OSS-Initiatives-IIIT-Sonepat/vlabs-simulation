@@ -46,6 +46,7 @@ import {
   formatHole,
   isHoleOnBoard,
   offboardBodyRect,
+  type OffboardShape,
   parseHole,
   parseTerminalRef,
   remapLayout,
@@ -349,13 +350,13 @@ function rectsOverlap(a: PlanRect, b: PlanRect): boolean {
 function nudgeInstrumentsClear(layout: CircuitLayout): CircuitLayout {
   const config = boardConfigOf(layout)
   const ext = boardExtents(config)
-  const units: { compIndex: number; slot: number; pins: number; pos?: { x: number; z: number } }[] = []
+  const units: { compIndex: number; slot: number; pins: number; shape?: OffboardShape; pos?: { x: number; z: number } }[] = []
   let slot = 0
   layout.components.forEach((c, compIndex) => {
     const entry = getEntry(c.type)
-    if (entry?.placement === 'offboard') units.push({ compIndex, slot: slot++, pins: terminalCount(c), pos: c.pos })
+    if (entry?.placement === 'offboard') units.push({ compIndex, slot: slot++, pins: terminalCount(c), shape: entry.offboard, pos: c.pos })
   })
-  const rects = units.map((u) => offboardBodyRect(u.slot, u.pos, u.pins))
+  const rects = units.map((u) => offboardBodyRect(u.slot, u.pos, u.pins, u.shape))
   const moved = new Map<number, { x: number; z: number }>() // unit index → new pos
   for (let i = 0; i < units.length; i++) {
     const pos = units[i].pos
@@ -365,11 +366,11 @@ function nudgeInstrumentsClear(layout: CircuitLayout): CircuitLayout {
     if (!blocked(rects[i])) continue
     let x = pos.x
     const z = ext.maxZ + 2.5 // body rect minZ = z−2 → strictly past the board edge
-    let r = offboardBodyRect(units[i].slot, { x, z }, units[i].pins)
+    let r = offboardBodyRect(units[i].slot, { x, z }, units[i].pins, units[i].shape)
     let guard = 4 * units.length + 8 // every unit blocks ≤2 shelf steps; always terminates
     while (blocked(r) && guard-- > 0) {
       x += 7
-      r = offboardBodyRect(units[i].slot, { x, z }, units[i].pins)
+      r = offboardBodyRect(units[i].slot, { x, z }, units[i].pins, units[i].shape)
     }
     moved.set(i, { x, z })
     rects[i] = r
@@ -953,6 +954,10 @@ export const useStore = create<AppState>()((set, get) => {
       commitLayout({ ...layout, components }, !isRuntime)
       if (isRuntime && engine) engine.setRuntimeParam(componentId, key, value)
       if (comp.type === 'scope_probe') refreshProbes(get().layout)
+    },
+
+    sendToPart(componentId, key, value) {
+      engine?.setRuntimeParam(componentId, key, value)
     },
 
     select(id) {

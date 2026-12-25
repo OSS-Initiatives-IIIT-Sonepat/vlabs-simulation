@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "Arduino Uno dimmer",
+  "description": "Turn the knob: the sketch reads it on A0 and dims the LED on pin 9 with PWM. The readings scroll in the Serial Monitor.",
+  "board": "half",
+  "components": [
+    {"id": "UNO1", "type": "arduino_uno", "params": {"sketch": "// The knob on A0 sets the brightness of the LED on pin 9.\nconst int KNOB = A0;\nconst int LED = 9;\n\nvoid setup() {\n  pinMode(LED, OUTPUT);\n  Serial.begin(9600);\n}\n\nvoid loop() {\n  int reading = analogRead(KNOB);          // 0 to 1023\n  int level = map(reading, 0, 1023, 0, 255);\n  analogWrite(LED, level);\n  Serial.print(\"knob \");\n  Serial.print(reading);\n  Serial.print(\"  level \");\n  Serial.println(level);\n  delay(100);\n}\n"}},
+    {"id": "RV1", "type": "potentiometer", "holes": ["f15", "f17", "f19"], "params": {"resistance": 10000, "position": 0.5}},
+    {"id": "R1", "type": "resistor", "holes": ["a5", "a9"], "params": {"resistance": 220}},
+    {"id": "D1", "type": "led", "holes": ["c9", "c10"], "params": {"color": "green"}}
+  ],
+  "wires": [
+    {"id": "w1", "from": "UNO1:D9", "to": "b5", "color": "orange"},
+    {"id": "w2", "from": "UNO1:GND", "to": "bot-0", "color": "black"},
+    {"id": "w3", "from": "a10", "to": "bot-5", "color": "black"},
+    {"id": "w4", "from": "UNO1:5V", "to": "bot+0", "color": "red"},
+    {"id": "w5", "from": "j15", "to": "bot-13", "color": "black"},
+    {"id": "w6", "from": "j19", "to": "bot+17", "color": "red"},
+    {"id": "w7", "from": "j17", "to": "UNO1:A0", "color": "yellow"}
+  ]
+}

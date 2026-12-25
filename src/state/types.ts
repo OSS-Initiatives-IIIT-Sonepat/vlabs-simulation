@@ -102,6 +102,8 @@ export interface AppState {
   removeWire(id: string): void
   addWire(from: EndpointRef, to: EndpointRef, color?: string): void
   setParam(componentId: string, key: string, value: ParamValue): void
+  /** Something that happens to a running part and is not saved: a reset press, serial text. */
+  sendToPart(componentId: string, key: string, value: ParamValue): void
   /** Replace the selection with `[id]`; `null` clears (= clearSelection). */
   select(id: string | null): void
   /** Add `id` to the selection, or remove it when already selected. */

@@ -30,6 +30,10 @@ function pinsFor(entry: CatalogEntry): THREE.Vector3[] {
     for (let i = half; i < n; i++) pins.push(new THREE.Vector3((n - 1 - i) * pitch, 0, -0.55))
     return pins
   }
+  if (entry.offboard) {
+    const { terminals, y } = entry.offboard
+    return terminals.map((t) => new THREE.Vector3(t.x, y, t.z))
+  }
   if (entry.placement === 'offboard') {
     return entry.pins.map((_, i) => new THREE.Vector3(i * 2.2, 1.1, 0))
   }

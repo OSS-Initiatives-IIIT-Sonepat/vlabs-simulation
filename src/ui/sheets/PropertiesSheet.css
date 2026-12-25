@@ -148,6 +148,59 @@
   text-align: left;
 }
 
+/* ---- sketch editor and serial monitor ---- */
+.prs-stack-ctl:has(.prs-code) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.prs-code {
+  width: 100%;
+  resize: vertical;
+  text-align: left;
+  font: 400 12.5px/19px ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  tab-size: 2;
+  background: rgba(16, 18, 26, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(16, 18, 26, 0.12);
+}
+.prs-code-error {
+  margin: 0;
+  color: var(--ios-red);
+  font-size: 13px;
+  line-height: 18px;
+}
+.prs-serial {
+  height: 132px;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  overflow: auto;
+  border-radius: var(--lg-radius-field);
+  background: #16181f;
+  color: #e6e8ee;
+  font: 400 12.5px/19px ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+}
+.prs-numline .prs-serial-in {
+  max-width: none;
+  background: rgba(16, 18, 26, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(16, 18, 26, 0.12);
+}
+.prs-button {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0 16px;
+  border: none;
+  border-radius: var(--lg-radius-field);
+  background: var(--ios-blue);
+  color: #fff;
+  font: 600 15px/20px var(--lg-font);
+  cursor: pointer;
+}
+.prs-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .prs-numline {
   display: flex;
   align-items: center;

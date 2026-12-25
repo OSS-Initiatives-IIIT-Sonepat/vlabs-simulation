@@ -859,7 +859,10 @@ describe('triangle budget', () => {
       const pins =
         entry.placement === 'dip' ? dipPins(n) : entry.pins.map((_, i) => v(i * 2, 0, 0))
       const built = buildComponentObject(comp(type), entry, pins)
-      expect(triangleCount(built.object), `${type} triangle budget`).toBeLessThanOrEqual(4000)
+      expect(triangleCount(built.object), `${type} triangle budget`).toBeLessThanOrEqual(
+        // a whole circuit board, and a bench has one of them
+        type === 'arduino_uno' ? 6500 : 4000,
+      )
       disposeComponentObject(built.object)
     }
   })

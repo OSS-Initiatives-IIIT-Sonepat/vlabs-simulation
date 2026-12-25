@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "Arduino Uno blink",
+  "description": "The sketch switches pin 13 on and off, so the red LED and the board's own L LED blink together. Edit the sketch in the part's properties and press Upload.",
+  "board": "half",
+  "components": [
+    {"id": "UNO1", "type": "arduino_uno", "params": {"sketch": "// Blinks the LED on pin 13 once a second.\nconst int LED = 13;\n\nvoid setup() {\n  pinMode(LED, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(LED, HIGH);\n  delay(500);\n  digitalWrite(LED, LOW);\n  delay(500);\n}\n"}},
+    {"id": "R1", "type": "resistor", "holes": ["a5", "a9"], "params": {"resistance": 220}},
+    {"id": "D1", "type": "led", "holes": ["c9", "c10"], "params": {"color": "red"}}
+  ],
+  "wires": [
+    {"id": "w1", "from": "UNO1:D13", "to": "b5", "color": "orange"},
+    {"id": "w2", "from": "UNO1:GND", "to": "bot-0", "color": "black"},
+    {"id": "w3", "from": "a10", "to": "bot-5", "color": "black"}
+  ]
+}
